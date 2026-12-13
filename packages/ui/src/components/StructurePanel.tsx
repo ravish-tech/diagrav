@@ -1,5 +1,5 @@
 import type { DiagramDocument, SelectionState, ShapeDefinition } from '@diagrav/core';
-import { Badge, Stack } from 'jenni-react';
+import { Badge, EmptyState, Icon, Stack } from 'jenni-react';
 
 export interface StructurePanelProps {
   doc: DiagramDocument;
@@ -27,9 +27,13 @@ export function StructurePanel({
   if (doc.nodes.length === 0 && doc.edges.length === 0) {
     return (
       <div className="diagrav-panel">
-        <div style={{ fontSize: 12, color: 'var(--j-fg-muted, #64748b)' }}>
-          Empty diagram. Drag shapes from Palette to start.
-        </div>
+        <EmptyState
+          variant="ghost"
+          size="sm"
+          icon={<Icon name="layers" />}
+          title="Empty diagram"
+          description="Drag shapes from Palette to start."
+        />
       </div>
     );
   }

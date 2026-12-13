@@ -1,3 +1,4 @@
+import { Icon, SplitHandle } from 'jenni-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 export type DockSide = 'left' | 'right';
@@ -56,7 +57,13 @@ export interface DockWorkspaceProps {
 
 const SNAP_EDGE_PX = 180;
 const DOCK_WIDTH_PX = 264;
+const DOCK_MIN_PX = 210;
+const DOCK_MAX_PX = 420;
 const DOCK_WIDTHS_KEY = 'diagrav.dockWidths.v1';
+
+function clampDockWidth(w: number) {
+  return Math.max(DOCK_MIN_PX, Math.min(DOCK_MAX_PX, Math.round(w)));
+}
 
 function loadDockWidths(): { left: number; right: number } {
   try {
@@ -64,8 +71,8 @@ function loadDockWidths(): { left: number; right: number } {
     if (raw) {
       const parsed = JSON.parse(raw) as { left?: number; right?: number };
       return {
-        left: Math.max(210, Math.min(420, parsed.left ?? DOCK_WIDTH_PX)),
-        right: Math.max(210, Math.min(420, parsed.right ?? DOCK_WIDTH_PX)),
+        left: clampDockWidth(parsed.left ?? DOCK_WIDTH_PX),
+        right: clampDockWidth(parsed.right ?? DOCK_WIDTH_PX),
       };
     }
   } catch {
@@ -83,7 +90,7 @@ export function DockWorkspace({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragInfo | null>(null);
   const resizeRef = useRef<ResizeInfo | null>(null);
-  const colResizeRef = useRef<{ side: DockSide; startX: number; origWidth: number } | null>(null);
+  const splitStartWidthRef = useRef<number>(DOCK_WIDTH_PX);
   const statesRef = useRef(states);
   statesRef.current = states;
   const draggingIdRef = useRef<string | null>(null);
@@ -146,7 +153,6 @@ export function DockWorkspace({
           },
         };
       }
-      // Re-dock to its last side at the bottom
       const sameSide = Object.values(prev).filter(
         (p) => p.id !== id && p.open && p.mode === 'docked' && p.side === cur.side,
       );
@@ -248,14 +254,6 @@ export function DockWorkspace({
       const stageRect = stageRef.current?.getBoundingClientRect();
       if (!stageRect) return;
 
-      if (colResizeRef.current) {
-        const cr = colResizeRef.current;
-        const delta = cr.side === 'left' ? e.clientX - cr.startX : cr.startX - e.clientX;
-        const nextW = Math.max(210, Math.min(420, Math.round(cr.origWidth + delta)));
-        setDockWidths((prev) => ({ ...prev, [cr.side]: nextW }));
-        return;
-      }
-
       if (resizeRef.current) {
         const r = resizeRef.current;
         const nextW = Math.max(220, Math.min(520, Math.round(r.origWidth + (e.clientX - r.startClientX))));
@@ -311,10 +309,6 @@ export function DockWorkspace({
     };
 
     const onUp = (e: PointerEvent) => {
-      if (colResizeRef.current) {
-        colResizeRef.current = null;
-        return;
-      }
       if (resizeRef.current) {
         resizeRef.current = null;
         return;
@@ -400,7 +394,7 @@ export function DockWorkspace({
           title="Drag to float or snap to Left/Right dock (double-click to toggle float)"
         >
           <span className="diagrav-pane-grip" aria-hidden="true">
-            ⋮⋮
+            <Icon name="grip-vertical" size="xs" />
           </span>
           <span className="diagrav-pane-title">{cfg.title}</span>
           <div className="diagrav-pane-actions">
@@ -411,7 +405,7 @@ export function DockWorkspace({
               title={isFloating ? `Dock to ${state.side}` : 'Float panel'}
               aria-label={isFloating ? `Dock ${cfg.title}` : `Float ${cfg.title}`}
             >
-              {isFloating ? '◧' : '⧉'}
+              <Icon name={isFloating ? 'dock-left' : 'external-link'} size="xs" />
             </button>
             <button
               type="button"
@@ -420,7 +414,7 @@ export function DockWorkspace({
               title={state.collapsed ? 'Expand' : 'Collapse'}
               aria-label={state.collapsed ? `Expand ${cfg.title}` : `Collapse ${cfg.title}`}
             >
-              {state.collapsed ? '+' : '−'}
+              <Icon name={state.collapsed ? 'plus' : 'minus'} size="xs" />
             </button>
             <button
               type="button"
@@ -429,7 +423,7 @@ export function DockWorkspace({
               title="Close panel"
               aria-label={`Close ${cfg.title}`}
             >
-              ×
+              <Icon name="x" size="xs" />
             </button>
           </div>
         </div>
@@ -448,41 +442,67 @@ export function DockWorkspace({
   return (
     <div ref={stageRef} className="diagrav-workspace-stage">
       {leftDocked.length > 0 && (
-        <aside
-          className="diagrav-dock-column is-left"
-          aria-label="Left Dock"
-          style={{ width: dockWidths.left, minWidth: dockWidths.left, maxWidth: dockWidths.left }}
-        >
-          {leftDocked.map((s) => renderPane(s, false))}
-          <div
-            className="diagrav-dock-splitter is-left"
-            title="Drag to resize left dock"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              colResizeRef.current = { side: 'left', startX: e.clientX, origWidth: dockWidths.left };
+        <>
+          <aside
+            className="diagrav-dock-column is-left"
+            aria-label="Left Dock"
+            style={{ width: dockWidths.left, minWidth: dockWidths.left, maxWidth: dockWidths.left }}
+          >
+            {leftDocked.map((s) => renderPane(s, false))}
+          </aside>
+          <SplitHandle
+            orientation="horizontal"
+            withGrip
+            ariaLabel="Resize left dock"
+            valueNow={dockWidths.left}
+            valueMin={DOCK_MIN_PX}
+            valueMax={DOCK_MAX_PX}
+            onDragStart={() => {
+              splitStartWidthRef.current = dockWidths.left;
+            }}
+            onDrag={({ delta, totalDelta, source }) => {
+              setDockWidths((prev) => ({
+                ...prev,
+                left: clampDockWidth(
+                  source === 'keyboard' ? prev.left + delta : splitStartWidthRef.current + totalDelta,
+                ),
+              }));
             }}
           />
-        </aside>
+        </>
       )}
 
       <main className="diagrav-workspace-center">{children}</main>
 
       {rightDocked.length > 0 && (
-        <aside
-          className="diagrav-dock-column is-right"
-          aria-label="Right Dock"
-          style={{ width: dockWidths.right, minWidth: dockWidths.right, maxWidth: dockWidths.right }}
-        >
-          <div
-            className="diagrav-dock-splitter is-right"
-            title="Drag to resize right dock"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              colResizeRef.current = { side: 'right', startX: e.clientX, origWidth: dockWidths.right };
+        <>
+          <SplitHandle
+            orientation="horizontal"
+            withGrip
+            ariaLabel="Resize right dock"
+            valueNow={dockWidths.right}
+            valueMin={DOCK_MIN_PX}
+            valueMax={DOCK_MAX_PX}
+            onDragStart={() => {
+              splitStartWidthRef.current = dockWidths.right;
+            }}
+            onDrag={({ delta, totalDelta, source }) => {
+              setDockWidths((prev) => ({
+                ...prev,
+                right: clampDockWidth(
+                  source === 'keyboard' ? prev.right - delta : splitStartWidthRef.current - totalDelta,
+                ),
+              }));
             }}
           />
-          {rightDocked.map((s) => renderPane(s, false))}
-        </aside>
+          <aside
+            className="diagrav-dock-column is-right"
+            aria-label="Right Dock"
+            style={{ width: dockWidths.right, minWidth: dockWidths.right, maxWidth: dockWidths.right }}
+          >
+            {rightDocked.map((s) => renderPane(s, false))}
+          </aside>
+        </>
       )}
 
       {/* Floating panels */}

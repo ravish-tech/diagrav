@@ -1,5 +1,5 @@
 import type { ShapeDefinition } from '@diagrav/core';
-import { Accordion, AccordionItem, Input, Stack } from 'jenni-react';
+import { Accordion, AccordionItem, EmptyState, Icon, Input, Stack } from 'jenni-react';
 import { useMemo, useState } from 'react';
 
 export interface PalettePanelProps {
@@ -41,30 +41,25 @@ export function PalettePanel({ shapes, disabled, onAddShape }: PalettePanelProps
   return (
     <div className="diagrav-panel diagrav-palette-panel">
       <Stack gap="inline">
-        <div className="diagrav-search-wrap">
-          <Input
-            size="sm"
-            aria-label="Search shapes"
-            placeholder="Search shapes (e.g. db, vpc, cloud)…"
-            value={query}
-            onValueChange={setQuery}
-          />
-          {query && (
-            <button
-              type="button"
-              className="diagrav-search-clear"
-              aria-label="Clear search"
-              onClick={() => setQuery('')}
-            >
-              ×
-            </button>
-          )}
-        </div>
+        <Input
+          size="sm"
+          clearable
+          clearLabel="Clear shape search"
+          prefix={<Icon name="search" size="sm" />}
+          aria-label="Search shapes"
+          placeholder="Search shapes (e.g. db, vpc, cloud)…"
+          value={query}
+          onValueChange={setQuery}
+        />
 
         {categories.length === 0 ? (
-          <div style={{ fontSize: 12, color: 'var(--j-fg-muted, #64748b)', padding: '8px 2px' }}>
-            No shapes match “{query}”.
-          </div>
+          <EmptyState
+            variant="ghost"
+            size="sm"
+            icon={<Icon name="search" />}
+            title="No matching shapes"
+            description={`No shapes match “${query}”.`}
+          />
         ) : (
           <Accordion
             variant="divided"
@@ -116,10 +111,10 @@ export function PalettePanel({ shapes, disabled, onAddShape }: PalettePanelProps
                               d={shape.renderPath(w, h, r)}
                               fill={
                                 shape.isContainer
-                                  ? shape.defaultFillColor ?? 'var(--j-surface-2, #f1f5f9)'
+                                  ? shape.defaultFillColor ?? 'var(--j-surface-2)'
                                   : `url(#pal-g-${shape.type})`
                               }
-                              stroke={shape.defaultBorderColor ?? 'var(--j-fg-muted, #475569)'}
+                              stroke={shape.defaultBorderColor ?? 'var(--j-fg-muted)'}
                               strokeWidth="1.4"
                               strokeDasharray={shape.defaultBorderDash?.length ? '3 2' : undefined}
                             />
@@ -127,7 +122,7 @@ export function PalettePanel({ shapes, disabled, onAddShape }: PalettePanelProps
                               <path
                                 d={decD}
                                 fill="none"
-                                stroke={shape.defaultBorderColor ?? 'var(--j-fg-muted, #475569)'}
+                                stroke={shape.defaultBorderColor ?? 'var(--j-fg-muted)'}
                                 strokeWidth="1.1"
                               />
                             )}

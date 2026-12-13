@@ -1,6 +1,6 @@
 {
   "name": "@diagrav/ui",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,8 +11,8 @@
   },
   "dependencies": {
     "@diagrav/core": "*",
-    "jenni-core": "https://github.com/ravish-tech/Jenni/releases/download/v0.2.0/jenni-core-0.2.0.tgz",
-    "jenni-react": "https://github.com/ravish-tech/Jenni/releases/download/v0.2.0/jenni-react-0.2.0.tgz",
+    "jenni-core": "https://github.com/ravish-tech/Jenni/releases/download/v0.6.0/jenni-core-0.6.0.tgz",
+    "jenni-react": "https://github.com/ravish-tech/Jenni/releases/download/v0.6.0/jenni-react-0.6.0.tgz",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

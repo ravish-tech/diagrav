@@ -16,7 +16,18 @@ import {
   type SelectionState,
   type ShapeDefinition,
 } from '@diagrav/core';
-import { StatusBar, StatusBarItem, Toaster, toast } from 'jenni-react';
+import {
+  ContextMenu,
+  DropdownItem,
+  DropdownSeparator,
+  Icon,
+  StatusBar,
+  StatusBarItem,
+  StatusBarSeparator,
+  Toaster,
+  toast,
+  type ContextMenuHandle,
+} from 'jenni-react';
 import { useEffect, useRef, useState } from 'react';
 import { DockWorkspace, type DockPanelConfig, type PanelState } from './components/DockWorkspace';
 import { EmbedDemo } from './components/EmbedDemo';
@@ -26,11 +37,22 @@ import { OverviewPanel } from './components/OverviewPanel';
 import { PalettePanel } from './components/PalettePanel';
 import { PropertiesPanel } from './components/PropertiesPanel';
 import { StructurePanel } from './components/StructurePanel';
-import { Toolbar, type AppViewMode } from './components/Toolbar';
+import { Toolbar, type AppTheme, type AppViewMode } from './components/Toolbar';
 import { useAiBridge } from './hooks/useAiBridge';
 import { SAMPLES } from './samples';
 
 const PANEL_LAYOUT_KEY = 'diagrav.panelLayout.v2';
+const THEME_STORAGE_KEY = 'diagrav.theme.v1';
+
+function loadInitialTheme(): AppTheme {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // ignore
+  }
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
 
 function createDefaultPanelStates(): Record<string, PanelState> {
   return {
@@ -134,8 +156,11 @@ export function App() {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const diagravRef = useRef<Diagrav | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const contextMenuRef = useRef<ContextMenuHandle | null>(null);
+  const viewModeRef = useRef<AppViewMode>('editor');
   const clickCascadeRef = useRef(0);
 
+  const [theme, setTheme] = useState<AppTheme>(loadInitialTheme);
   const [activeSampleId, setActiveSampleId] = useState<string>(SAMPLES[0].id);
   const [customTitle, setCustomTitle] = useState<string | null>(null);
   const [doc, setDoc] = useState<DiagramDocument>(SAMPLES[0].document);
@@ -158,6 +183,17 @@ export function App() {
   const [canvasSize, setCanvasSize] = useState({ width: 900, height: 640 });
   const aiBridge = useAiBridge(diagravRef, doc);
 
+  viewModeRef.current = viewMode;
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
+
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
@@ -170,17 +206,6 @@ export function App() {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-
-  useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
-    window.addEventListener('pointerdown', close);
-    window.addEventListener('keydown', close);
-    return () => {
-      window.removeEventListener('pointerdown', close);
-      window.removeEventListener('keydown', close);
-    };
-  }, [contextMenu]);
 
   useEffect(() => {
     try {
@@ -204,7 +229,13 @@ export function App() {
     const unsubDoc = instance.onChange((next) => setDoc(next));
     const unsubSel = instance.onSelectionChange((sel) => setSelection(sel));
     const unsubHist = instance.onHistoryChange((h) => setHistory(h));
-    const unsubCtx = instance.onContextMenu((ev) => setContextMenu(ev));
+    const unsubCtx = instance.onContextMenu((ev) => {
+      if (viewModeRef.current !== 'editor') return;
+      setContextMenu(ev);
+      requestAnimationFrame(() => {
+        contextMenuRef.current?.openAt(ev.clientX, ev.clientY);
+      });
+    });
 
     const raf = requestAnimationFrame(() => instance.fitToView(48));
 
@@ -497,6 +528,8 @@ export function App() {
       <Toolbar
         viewMode={viewMode}
         onViewModeChange={handleViewModeChange}
+        theme={theme}
+        onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         samples={SAMPLES}
         activeSampleId={activeSampleId}
         customTitle={customTitle}
@@ -551,6 +584,9 @@ export function App() {
 
       {!isEmbed && (
         <StatusBar
+          size="sm"
+          textSize="xs"
+          mono
           variant="subtle"
           border="top"
           start={
@@ -558,6 +594,7 @@ export function App() {
               <StatusBarItem>
                 Mode: <strong>{viewMode}</strong>
               </StatusBarItem>
+              <StatusBarSeparator />
               <StatusBarItem>
                 Tool: <strong>{tool}</strong>
               </StatusBarItem>
@@ -585,13 +622,14 @@ export function App() {
                     ? 'AI Bridge: Connecting…'
                     : 'AI Bridge: Off'}
               </StatusBarItem>
+              <StatusBarSeparator />
               <StatusBarItem
                 as="button"
                 interactive
                 onClick={() => diagravRef.current?.zoomBy(1 / 1.2)}
                 title="Zoom Out (Cmd+-)"
               >
-                −
+                <Icon name="minus" />
               </StatusBarItem>
               <StatusBarItem
                 as="button"
@@ -607,8 +645,9 @@ export function App() {
                 onClick={() => diagravRef.current?.zoomBy(1.2)}
                 title="Zoom In (Cmd+=)"
               >
-                +
+                <Icon name="plus" />
               </StatusBarItem>
+              <StatusBarSeparator />
               <StatusBarItem>
                 Nodes: {doc.nodes.length} · Edges: {doc.edges.length}
               </StatusBarItem>
@@ -617,180 +656,124 @@ export function App() {
         />
       )}
 
-      {contextMenu && viewMode === 'editor' && (
-        <div
-          className="diagrav-context-menu"
-          style={{
-            left: Math.max(8, Math.min(contextMenu.clientX, window.innerWidth - 208)),
-            top: Math.max(8, Math.min(contextMenu.clientY, window.innerHeight - 260)),
-          }}
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          {contextMenu.targetKind === 'node' && contextMenu.targetId && (
-            <>
-              <button
-                type="button"
-                className="diagrav-context-item"
-                onClick={() => {
-                  diagravRef.current?.interaction.openInlineLabelEditor('node', contextMenu.targetId!);
-                  setContextMenu(null);
-                }}
-              >
-                <span>Edit Label</span>
-                <span className="diagrav-context-kbd">F2</span>
-              </button>
-              <button
-                type="button"
-                className="diagrav-context-item"
-                onClick={() => {
-                  diagravRef.current?.duplicateSelection();
-                  setContextMenu(null);
-                }}
-              >
-                <span>Duplicate</span>
-                <span className="diagrav-context-kbd">⌘D</span>
-              </button>
-              <button
-                type="button"
-                className="diagrav-context-item"
-                onClick={() => {
-                  diagravRef.current?.copySelection();
-                  setContextMenu(null);
-                }}
-              >
-                <span>Copy</span>
-                <span className="diagrav-context-kbd">⌘C</span>
-              </button>
-              <div className="diagrav-context-sep" />
-              <button
-                type="button"
-                className="diagrav-context-item"
-                onClick={() => {
-                  diagravRef.current?.bringToFront(contextMenu.targetId!);
-                  setContextMenu(null);
-                }}
-              >
-                <span>Bring to Front</span>
-              </button>
-              <button
-                type="button"
-                className="diagrav-context-item"
-                onClick={() => {
-                  diagravRef.current?.sendToBack(contextMenu.targetId!);
-                  setContextMenu(null);
-                }}
-              >
-                <span>Send to Back</span>
-              </button>
-              <div className="diagrav-context-sep" />
-              <button
-                type="button"
-                className="diagrav-context-item is-danger"
-                onClick={() => {
-                  handleDeleteSelection();
-                  setContextMenu(null);
-                }}
-              >
-                <span>Delete</span>
-                <span className="diagrav-context-kbd">Del</span>
-              </button>
-            </>
-          )}
+      <ContextMenu ref={contextMenuRef} disabled={viewMode !== 'editor'}>
+        {contextMenu?.targetKind === 'node' && contextMenu.targetId && (
+          <>
+            <DropdownItem
+              icon="pencil"
+              shortcut="F2"
+              onClick={() =>
+                diagravRef.current?.interaction.openInlineLabelEditor('node', contextMenu.targetId!)
+              }
+            >
+              Edit Label
+            </DropdownItem>
+            <DropdownItem
+              icon="layers"
+              shortcut="⌘D"
+              onClick={() => diagravRef.current?.duplicateSelection()}
+            >
+              Duplicate
+            </DropdownItem>
+            <DropdownItem
+              icon="copy"
+              shortcut="⌘C"
+              onClick={() => diagravRef.current?.copySelection()}
+            >
+              Copy
+            </DropdownItem>
+            <DropdownSeparator />
+            <DropdownItem
+              icon="arrow-up"
+              onClick={() => diagravRef.current?.bringToFront(contextMenu.targetId!)}
+            >
+              Bring to Front
+            </DropdownItem>
+            <DropdownItem
+              icon="arrow-down"
+              onClick={() => diagravRef.current?.sendToBack(contextMenu.targetId!)}
+            >
+              Send to Back
+            </DropdownItem>
+            <DropdownSeparator />
+            <DropdownItem
+              icon="trash"
+              shortcut="Del"
+              tone="danger"
+              onClick={handleDeleteSelection}
+            >
+              Delete
+            </DropdownItem>
+          </>
+        )}
 
-          {contextMenu.targetKind === 'edge' && contextMenu.targetId && (
-            <>
-              <button
-                type="button"
-                className="diagrav-context-item"
-                onClick={() => {
-                  diagravRef.current?.interaction.openInlineLabelEditor('edge', contextMenu.targetId!);
-                  setContextMenu(null);
-                }}
-              >
-                <span>Edit Label</span>
-                <span className="diagrav-context-kbd">F2</span>
-              </button>
-              <button
-                type="button"
-                className="diagrav-context-item"
-                onClick={() => {
-                  const edge = diagravRef.current?.engine.getEdge(contextMenu.targetId!);
-                  if (edge) {
-                    handleUpdateEdge(edge.id, {
-                      source: edge.target,
-                      target: edge.source,
-                      bends: [...edge.bends].reverse(),
-                    });
-                  }
-                  setContextMenu(null);
-                }}
-              >
-                <span>Reverse Direction</span>
-              </button>
-              <button
-                type="button"
-                className="diagrav-context-item"
-                onClick={() => {
-                  handleUpdateEdge(contextMenu.targetId!, { bends: [] });
-                  setContextMenu(null);
-                }}
-              >
-                <span>Clear Bends</span>
-              </button>
-              <div className="diagrav-context-sep" />
-              <button
-                type="button"
-                className="diagrav-context-item is-danger"
-                onClick={() => {
-                  handleDeleteSelection();
-                  setContextMenu(null);
-                }}
-              >
-                <span>Delete</span>
-                <span className="diagrav-context-kbd">Del</span>
-              </button>
-            </>
-          )}
+        {contextMenu?.targetKind === 'edge' && contextMenu.targetId && (
+          <>
+            <DropdownItem
+              icon="pencil"
+              shortcut="F2"
+              onClick={() =>
+                diagravRef.current?.interaction.openInlineLabelEditor('edge', contextMenu.targetId!)
+              }
+            >
+              Edit Label
+            </DropdownItem>
+            <DropdownItem
+              icon="refresh"
+              onClick={() => {
+                const edge = diagravRef.current?.engine.getEdge(contextMenu.targetId!);
+                if (edge) {
+                  handleUpdateEdge(edge.id, {
+                    source: edge.target,
+                    target: edge.source,
+                    bends: [...edge.bends].reverse(),
+                  });
+                }
+              }}
+            >
+              Reverse Direction
+            </DropdownItem>
+            <DropdownItem
+              icon="x"
+              onClick={() => handleUpdateEdge(contextMenu.targetId!, { bends: [] })}
+            >
+              Clear Bends
+            </DropdownItem>
+            <DropdownSeparator />
+            <DropdownItem
+              icon="trash"
+              shortcut="Del"
+              tone="danger"
+              onClick={handleDeleteSelection}
+            >
+              Delete
+            </DropdownItem>
+          </>
+        )}
 
-          {contextMenu.targetKind === 'canvas' && (
-            <>
-              <button
-                type="button"
-                className="diagrav-context-item"
-                disabled={!diagravRef.current?.interaction.hasClipboard()}
-                onClick={() => {
-                  diagravRef.current?.pasteClipboard();
-                  setContextMenu(null);
-                }}
-              >
-                <span>Paste</span>
-                <span className="diagrav-context-kbd">⌘V</span>
-              </button>
-              <button
-                type="button"
-                className="diagrav-context-item"
-                onClick={() => {
-                  diagravRef.current?.fitToView(48);
-                  setContextMenu(null);
-                }}
-              >
-                <span>Fit to View</span>
-              </button>
-              <button
-                type="button"
-                className="diagrav-context-item"
-                onClick={() => {
-                  diagravRef.current?.setZoom(1);
-                  setContextMenu(null);
-                }}
-              >
-                <span>Reset Zoom (100%)</span>
-                <span className="diagrav-context-kbd">⌘0</span>
-              </button>
-            </>
-          )}
-        </div>
-      )}
+        {contextMenu?.targetKind === 'canvas' && (
+          <>
+            <DropdownItem
+              icon="clipboard"
+              shortcut="⌘V"
+              disabled={!diagravRef.current?.interaction.hasClipboard()}
+              onClick={() => diagravRef.current?.pasteClipboard()}
+            >
+              Paste
+            </DropdownItem>
+            <DropdownItem icon="maximize" onClick={() => diagravRef.current?.fitToView(48)}>
+              Fit to View
+            </DropdownItem>
+            <DropdownItem
+              icon="refresh"
+              shortcut="⌘0"
+              onClick={() => diagravRef.current?.setZoom(1)}
+            >
+              Reset Zoom (100%)
+            </DropdownItem>
+          </>
+        )}
+      </ContextMenu>
 
       <JsonViewerModal
         open={jsonOpen}
@@ -798,7 +781,7 @@ export function App() {
         doc={doc}
         onDownload={handleExportJson}
       />
-      <Toaster position="bottom-right" />
+      <Toaster position="bottom-end" />
     </div>
   );
 }

@@ -3,6 +3,7 @@ import {
   Badge,
   Button,
   Card,
+  CodeBlock,
   Container,
   Grid,
   GridItem,
@@ -56,13 +57,13 @@ function EmbeddedViewerCard({
         <Inline justify="between" align="center">
           <div>
             <strong style={{ fontSize: 14 }}>{title}</strong>
-            <div style={{ fontSize: 12, color: 'var(--j-fg-muted, #64748b)' }}>{subtitle}</div>
+            <div style={{ fontSize: 12, color: 'var(--j-fg-muted)' }}>{subtitle}</div>
           </div>
           <Inline gap="inline" align="center">
             <Badge variant="soft" tone="neutral" size="sm">
               readonly
             </Badge>
-            <Button size="sm" variant="ghost" onClick={() => instanceRef.current?.fitToView(24)}>
+            <Button size="sm" variant="ghost" icon="maximize" onClick={() => instanceRef.current?.fitToView(24)}>
               Fit
             </Button>
           </Inline>
@@ -72,8 +73,8 @@ function EmbeddedViewerCard({
           style={{
             height: 300,
             borderRadius: 8,
-            border: '1px solid var(--j-border, #e2e8f0)',
-            background: 'var(--j-bg, #f8fafc)',
+            border: '1px solid var(--j-border)',
+            background: 'var(--j-bg)',
             overflow: 'hidden',
           }}
         />
@@ -93,15 +94,6 @@ const viewer = new Diagrav({
 viewer.fitToView();`;
 
 export function EmbedDemo() {
-  const handleCopySnippet = async () => {
-    try {
-      await navigator.clipboard.writeText(EMBED_SNIPPET);
-      toast.success('Copied embed snippet');
-    } catch {
-      toast.error('Unable to copy to clipboard');
-    }
-  };
-
   return (
     <div style={{ height: '100%', overflowY: 'auto', padding: '24px 0' }}>
       <Container size="lg">
@@ -110,7 +102,7 @@ export function EmbedDemo() {
             <h1 style={{ margin: '0 0 6px', fontSize: 22, fontWeight: 600 }}>
               Embeddable Core Engine
             </h1>
-            <p style={{ margin: 0, fontSize: 14, color: 'var(--j-fg-muted, #64748b)' }}>
+            <p style={{ margin: 0, fontSize: 14, color: 'var(--j-fg-muted)' }}>
               Each card below mounts an independent <code>@diagrav/core</code> instance in{' '}
               <code>readonly</code> mode. Drag to pan, scroll to zoom.
             </p>
@@ -133,31 +125,13 @@ export function EmbedDemo() {
             </GridItem>
           </Grid>
 
-          <Card variant="surface" style={{ padding: 16 }}>
-            <Stack gap="related">
-              <Inline justify="between" align="center">
-                <strong style={{ fontSize: 13 }}>
-                  Minimal Embed Code (Plain HTML / Any Framework)
-                </strong>
-                <Button size="sm" variant="outline" onClick={() => void handleCopySnippet()}>
-                  Copy Snippet
-                </Button>
-              </Inline>
-              <pre
-                style={{
-                  margin: 0,
-                  padding: 12,
-                  borderRadius: 8,
-                  background: '#0f172a',
-                  color: '#e2e8f0',
-                  fontSize: 12,
-                  overflowX: 'auto',
-                }}
-              >
-                <code>{EMBED_SNIPPET}</code>
-              </pre>
-            </Stack>
-          </Card>
+          <CodeBlock
+            code={EMBED_SNIPPET}
+            language="ts"
+            filename="Minimal Embed Code (Plain HTML / Any Framework)"
+            copyable
+            onCopy={() => toast.success('Copied embed snippet')}
+          />
         </Stack>
       </Container>
     </div>

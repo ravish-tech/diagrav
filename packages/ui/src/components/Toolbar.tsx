@@ -5,6 +5,7 @@ import {
   DropdownItem,
   DropdownMenu,
   DropdownSeparator,
+  Icon,
   Inline,
   SegmentedControl,
   Select,
@@ -16,10 +17,13 @@ import type { SampleEntry } from '../samples';
 import type { PanelState } from './DockWorkspace';
 
 export type AppViewMode = 'editor' | 'readonly' | 'embed';
+export type AppTheme = 'light' | 'dark';
 
 export interface ToolbarProps {
   viewMode: AppViewMode;
   onViewModeChange: (mode: AppViewMode) => void;
+  theme: AppTheme;
+  onToggleTheme: () => void;
   samples: SampleEntry[];
   activeSampleId: string;
   customTitle?: string | null;
@@ -47,6 +51,8 @@ export interface ToolbarProps {
 export function Toolbar({
   viewMode,
   onViewModeChange,
+  theme,
+  onToggleTheme,
   samples,
   activeSampleId,
   customTitle,
@@ -88,7 +94,7 @@ export function Toolbar({
             Diagrav
           </strong>
           <Badge variant="soft" tone="accent" size="sm">
-            v0.1
+            v0.2
           </Badge>
           {viewMode !== 'embed' && (
             <Select
@@ -128,14 +134,26 @@ export function Toolbar({
               />
               <Separator orientation="vertical" style={{ height: 18 }} />
               <Tooltip content="Undo (Cmd+Z)">
-                <Button size="sm" variant="ghost" disabled={!canUndo} onClick={onUndo}>
-                  Undo
-                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon="undo"
+                  iconOnly
+                  aria-label="Undo"
+                  disabled={!canUndo}
+                  onClick={onUndo}
+                />
               </Tooltip>
               <Tooltip content="Redo (Cmd+Shift+Z)">
-                <Button size="sm" variant="ghost" disabled={!canRedo} onClick={onRedo}>
-                  Redo
-                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon="redo"
+                  iconOnly
+                  aria-label="Redo"
+                  disabled={!canRedo}
+                  onClick={onRedo}
+                />
               </Tooltip>
             </>
           )}
@@ -153,7 +171,7 @@ export function Toolbar({
                 </Button>
               </Tooltip>
               <Tooltip content="Fit diagram to viewport">
-                <Button size="sm" variant="ghost" onClick={onFitView}>
+                <Button size="sm" variant="ghost" icon="maximize" onClick={onFitView}>
                   Fit
                 </Button>
               </Tooltip>
@@ -161,25 +179,27 @@ export function Toolbar({
                 <DropdownMenu
                   align="end"
                   trigger={
-                    <Button size="sm" variant="ghost">
-                      Layout ▾
+                    <Button size="sm" variant="ghost" icon="layout">
+                      Layout <Icon name="chevron-down" />
                     </Button>
                   }
                 >
-                  <DropdownItem onClick={() => onAutoLayout('hierarchical-lr')}>
+                  <DropdownItem icon="arrow-right" onClick={() => onAutoLayout('hierarchical-lr')}>
                     Hierarchical (Left → Right)
                   </DropdownItem>
-                  <DropdownItem onClick={() => onAutoLayout('hierarchical-tb')}>
+                  <DropdownItem icon="arrow-down" onClick={() => onAutoLayout('hierarchical-tb')}>
                     Hierarchical (Top → Bottom)
                   </DropdownItem>
-                  <DropdownItem onClick={() => onAutoLayout('grid')}>Compact Grid</DropdownItem>
+                  <DropdownItem icon="layout" onClick={() => onAutoLayout('grid')}>
+                    Compact Grid
+                  </DropdownItem>
                 </DropdownMenu>
               )}
               <DropdownMenu
                 align="end"
                 trigger={
-                  <Button size="sm" variant="ghost">
-                    Panels ▾
+                  <Button size="sm" variant="ghost" icon="panel-left">
+                    Panels <Icon name="chevron-down" />
                   </Button>
                 }
               >
@@ -219,44 +239,64 @@ export function Toolbar({
                   Review Notes{hasNotes ? ' •' : ''}
                 </DropdownItem>
                 <DropdownSeparator />
-                <DropdownItem onClick={onResetLayout}>Reset Panel Layout</DropdownItem>
+                <DropdownItem icon="refresh" onClick={onResetLayout}>
+                  Reset Panel Layout
+                </DropdownItem>
               </DropdownMenu>
             </>
           )}
         </Inline>
       }
       end={
-        viewMode !== 'embed' ? (
-          <Inline gap="inline" align="center" style={{ flexWrap: 'nowrap' }}>
-            {viewMode === 'editor' && (
-              <Button size="sm" variant="outline" onClick={onImportJson}>
-                Open
-              </Button>
-            )}
-            <Tooltip content="Inspect syntax-highlighted .diagrav.json">
-              <Button size="sm" variant="outline" onClick={onViewJson}>
-                View JSON
-              </Button>
-            </Tooltip>
-            <DropdownMenu
-              align="end"
-              trigger={
-                <Button size="sm" variant="solid">
-                  Export ▾
+        <Inline gap="inline" align="center" style={{ flexWrap: 'nowrap' }}>
+          <Tooltip content={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}>
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={theme === 'dark' ? 'sun' : 'moon'}
+              iconOnly
+              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              onClick={onToggleTheme}
+            />
+          </Tooltip>
+          {viewMode !== 'embed' ? (
+            <>
+              {viewMode === 'editor' && (
+                <Button size="sm" variant="outline" icon="folder-open" onClick={onImportJson}>
+                  Open
                 </Button>
-              }
-            >
-              <DropdownItem onClick={onExportSvg}>Export SVG (.svg)</DropdownItem>
-              <DropdownItem onClick={onExportGraphMl}>Export GraphML (.graphml)</DropdownItem>
-              <DropdownSeparator />
-              <DropdownItem onClick={onViewJson}>View / Save JSON (.diagrav.json)</DropdownItem>
-            </DropdownMenu>
-          </Inline>
-        ) : (
-          <Button size="sm" variant="solid" onClick={() => onViewModeChange('editor')}>
-            Back to Editor
-          </Button>
-        )
+              )}
+              <Tooltip content="Inspect syntax-highlighted .diagrav.json">
+                <Button size="sm" variant="outline" icon="code" onClick={onViewJson}>
+                  JSON
+                </Button>
+              </Tooltip>
+              <DropdownMenu
+                align="end"
+                trigger={
+                  <Button size="sm" variant="solid" icon="download">
+                    Export <Icon name="chevron-down" />
+                  </Button>
+                }
+              >
+                <DropdownItem icon="image" onClick={onExportSvg}>
+                  Export SVG (.svg)
+                </DropdownItem>
+                <DropdownItem icon="file-code" onClick={onExportGraphMl}>
+                  Export GraphML (.graphml)
+                </DropdownItem>
+                <DropdownSeparator />
+                <DropdownItem icon="code" onClick={onViewJson}>
+                  View / Save JSON (.diagrav.json)
+                </DropdownItem>
+              </DropdownMenu>
+            </>
+          ) : (
+            <Button size="sm" variant="solid" onClick={() => onViewModeChange('editor')}>
+              Back to Editor
+            </Button>
+          )}
+        </Inline>
       }
     />
   );

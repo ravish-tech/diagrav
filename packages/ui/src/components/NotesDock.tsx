@@ -1,4 +1,4 @@
-import { Badge, Button, Inline, Textarea, toast } from 'jenni-react';
+import { Badge, Button, CopyButton, Inline, Textarea, toast } from 'jenni-react';
 import { useEffect, useRef, useState } from 'react';
 
 const STORAGE_KEY = 'diagrav.reviewNotes';
@@ -29,7 +29,6 @@ export function NotesDock({ onHasContentChange }: NotesDockProps) {
         setSyncMode('file');
         if (typeof data.content === 'string') {
           setNotes((prev) => {
-            // If file has content, prefer file; if file is empty but localStorage has content, sync it up
             if (data.content && data.content.length > 0) {
               try {
                 localStorage.setItem(STORAGE_KEY, data.content);
@@ -90,15 +89,6 @@ export function NotesDock({ onHasContentChange }: NotesDockProps) {
     }, 300);
   };
 
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(notes);
-      toast.success('Copied notes');
-    } catch {
-      toast.error('Unable to copy notes');
-    }
-  };
-
   return (
     <div className="diagrav-notes-dock">
       <div className="diagrav-notes-header">
@@ -115,9 +105,15 @@ export function NotesDock({ onHasContentChange }: NotesDockProps) {
           </Badge>
         </Inline>
         <Inline gap="inline" align="center">
-          <Button size="sm" variant="ghost" disabled={!notes.trim()} onClick={() => void handleCopy()}>
-            Copy
-          </Button>
+          <CopyButton
+            value={notes}
+            size="sm"
+            variant="ghost"
+            label="Copy"
+            copiedLabel="Copied"
+            disabled={!notes.trim()}
+            onCopy={() => toast.success('Copied notes')}
+          />
           <Button
             size="sm"
             variant="ghost"
