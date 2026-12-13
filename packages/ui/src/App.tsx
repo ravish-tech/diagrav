@@ -2,10 +2,12 @@ import {
   Diagrav,
   createDefaultNode,
   createDefaultNodeLabel,
+  createEmptyDocument,
   exportDocumentToGraphMl,
   getDefaultFillForShape,
   importGraphMlToDocument,
-  validateDocument,
+  importSvgToDocument,
+  migrateDocumentWithReport,
   type AutoLayoutAlgorithm,
   type ContextMenuEvent,
   type DiagramCommand,
@@ -15,8 +17,10 @@ import {
   type NodePatch,
   type SelectionState,
   type ShapeDefinition,
+  type Viewport,
 } from '@diagrav/core';
 import {
+  AlertDialog,
   ContextMenu,
   DropdownItem,
   DropdownSeparator,
@@ -40,6 +44,17 @@ import { StructurePanel } from './components/StructurePanel';
 import { Toolbar, type AppTheme, type AppViewMode } from './components/Toolbar';
 import { useAiBridge } from './hooks/useAiBridge';
 import { SAMPLES } from './samples';
+import {
+  CURRENT_ENVELOPE_VERSION,
+  createNewSavedDiagramEntry,
+  loadWorkspaceState,
+  makeSampleDocId,
+  parseSampleDocId,
+  saveWorkspaceState,
+  snapshotWorkspaceBackup,
+  type LoadedWorkspaceResult,
+  type SavedUserDiagram,
+} from './storage/workspace';
 
 const PANEL_LAYOUT_KEY = 'diagrav.panelLayout.v2';
 const THEME_STORAGE_KEY = 'diagrav.theme.v1';
@@ -142,6 +157,26 @@ function loadInitialPanelStates(): Record<string, PanelState> {
   }
 }
 
+function resolveInitialDocument(loaded: LoadedWorkspaceResult): {
+  activeDocId: string;
+  initialDoc: DiagramDocument;
+} {
+  const { activeDocId, userDiagrams } = loaded.envelope;
+  const savedMatch = userDiagrams.find((d) => d.id === activeDocId);
+  if (savedMatch) {
+    return { activeDocId: savedMatch.id, initialDoc: savedMatch.document };
+  }
+  const sampleId = parseSampleDocId(activeDocId);
+  const sampleMatch = sampleId ? SAMPLES.find((s) => s.id === sampleId) : null;
+  if (sampleMatch) {
+    return { activeDocId: makeSampleDocId(sampleMatch.id), initialDoc: sampleMatch.document };
+  }
+  if (userDiagrams.length > 0) {
+    return { activeDocId: userDiagrams[0].id, initialDoc: userDiagrams[0].document };
+  }
+  return { activeDocId: makeSampleDocId(SAMPLES[0].id), initialDoc: SAMPLES[0].document };
+}
+
 function downloadText(filename: string, content: string, mime: string) {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
@@ -152,6 +187,14 @@ function downloadText(filename: string, content: string, mime: string) {
   URL.revokeObjectURL(url);
 }
 
+function safeSlug(title: string): string {
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || 'diagram';
+}
+
 export function App() {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const diagravRef = useRef<Diagrav | null>(null);
@@ -159,11 +202,25 @@ export function App() {
   const contextMenuRef = useRef<ContextMenuHandle | null>(null);
   const viewModeRef = useRef<AppViewMode>('editor');
   const clickCascadeRef = useRef(0);
+  const suppressAutoForkRef = useRef(false);
+
+  const [initialWorkspace] = useState<LoadedWorkspaceResult>(() =>
+    loadWorkspaceState(SAMPLES[0].id),
+  );
+  const [resolvedInit] = useState(() => resolveInitialDocument(initialWorkspace));
 
   const [theme, setTheme] = useState<AppTheme>(loadInitialTheme);
-  const [activeSampleId, setActiveSampleId] = useState<string>(SAMPLES[0].id);
-  const [customTitle, setCustomTitle] = useState<string | null>(null);
-  const [doc, setDoc] = useState<DiagramDocument>(SAMPLES[0].document);
+  const [userDiagrams, setUserDiagrams] = useState<SavedUserDiagram[]>(
+    initialWorkspace.envelope.userDiagrams,
+  );
+  const [activeDocId, setActiveDocId] = useState<string>(resolvedInit.activeDocId);
+  const [doc, setDoc] = useState<DiagramDocument>(resolvedInit.initialDoc);
+  const [viewport, setViewport] = useState<Viewport>(resolvedInit.initialDoc.viewport);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+
+  const activeDocIdRef = useRef(activeDocId);
+  activeDocIdRef.current = activeDocId;
+
   const [selection, setSelection] = useState<SelectionState>({ nodeIds: [], edgeIds: [] });
   const [viewMode, setViewMode] = useState<AppViewMode>('editor');
   const [tool, setTool] = useState<EditorTool>('select');
@@ -184,6 +241,31 @@ export function App() {
   const aiBridge = useAiBridge(diagravRef, doc);
 
   viewModeRef.current = viewMode;
+
+  // Surface any startup recovery or newer-schema protection warning once
+  useEffect(() => {
+    if (initialWorkspace.lockedForNewerVersion && initialWorkspace.warningMessage) {
+      toast.error(initialWorkspace.warningMessage);
+    } else if (initialWorkspace.recoveredFromBackup && initialWorkspace.warningMessage) {
+      toast.info(initialWorkspace.warningMessage);
+    }
+  }, [initialWorkspace]);
+
+  // Debounced auto-save of user workspace whenever saved diagrams or active selection change
+  useEffect(() => {
+    if (initialWorkspace.lockedForNewerVersion) return;
+    const timer = window.setTimeout(() => {
+      saveWorkspaceState(
+        {
+          envelopeVersion: CURRENT_ENVELOPE_VERSION,
+          activeDocId,
+          userDiagrams,
+        },
+        { locked: initialWorkspace.lockedForNewerVersion },
+      );
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [activeDocId, userDiagrams, initialWorkspace.lockedForNewerVersion]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -224,9 +306,62 @@ export function App() {
     });
     diagravRef.current = instance;
     setShapes(instance.shapes.list());
-    setDoc(instance.getDocument());
+    let prevStructural = instance.getDocument();
+    setDoc(prevStructural);
+    setViewport(prevStructural.viewport);
 
-    const unsubDoc = instance.onChange((next) => setDoc(next));
+    let vpRaf = 0;
+    let pendingVp: Viewport | null = null;
+
+    const unsubDoc = instance.onChange((next) => {
+      const viewportOnly =
+        next.nodes === prevStructural.nodes &&
+        next.edges === prevStructural.edges &&
+        next.meta === prevStructural.meta;
+
+      if (viewportOnly) {
+        // Throttle viewport-only React updates to 1x per animation frame; avoid re-rendering panels
+        pendingVp = next.viewport;
+        if (!vpRaf) {
+          vpRaf = requestAnimationFrame(() => {
+            vpRaf = 0;
+            if (pendingVp) setViewport(pendingVp);
+          });
+        }
+        return;
+      }
+
+      prevStructural = next;
+      setDoc(next);
+      setViewport(next.viewport);
+
+      if (suppressAutoForkRef.current) return;
+
+      const curId = activeDocIdRef.current;
+      const sampleId = parseSampleDocId(curId);
+      if (sampleId) {
+        // User edited a built-in sample -> fork automatically into a saved User Diagram so zero work is ever lost!
+        const baseTitle = next.meta.title.endsWith(' (Copy)')
+          ? next.meta.title
+          : `${next.meta.title} (Copy)`;
+        const forkedDoc: DiagramDocument = {
+          ...next,
+          meta: { ...next.meta, title: baseTitle },
+        };
+        const entry = createNewSavedDiagramEntry(forkedDoc);
+        activeDocIdRef.current = entry.id;
+        setActiveDocId(entry.id);
+        setUserDiagrams((prev) => [entry, ...prev]);
+        toast.info(`Saved edits as "${baseTitle}"`);
+      } else {
+        setUserDiagrams((prev) =>
+          prev.map((d) =>
+            d.id === curId ? { ...d, updatedAt: new Date().toISOString(), document: next } : d,
+          ),
+        );
+      }
+    });
+
     const unsubSel = instance.onSelectionChange((sel) => setSelection(sel));
     const unsubHist = instance.onHistoryChange((h) => setHistory(h));
     const unsubCtx = instance.onContextMenu((ev) => {
@@ -237,10 +372,11 @@ export function App() {
       });
     });
 
-    const raf = requestAnimationFrame(() => instance.fitToView(48));
+    const fitRaf = requestAnimationFrame(() => instance.fitToView(48));
 
     return () => {
-      cancelAnimationFrame(raf);
+      cancelAnimationFrame(fitRaf);
+      if (vpRaf) cancelAnimationFrame(vpRaf);
       unsubDoc();
       unsubSel();
       unsubHist();
@@ -252,19 +388,66 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const loadIntoCanvas = (targetDoc: DiagramDocument, nextActiveId: string, fit = true) => {
+    suppressAutoForkRef.current = true;
+    try {
+      activeDocIdRef.current = nextActiveId;
+      setActiveDocId(nextActiveId);
+      clickCascadeRef.current = 0;
+      diagravRef.current?.loadDocument(targetDoc);
+      if (fit) {
+        requestAnimationFrame(() => diagravRef.current?.fitToView(48));
+      }
+    } finally {
+      suppressAutoForkRef.current = false;
+    }
+  };
+
   const handleViewModeChange = (next: AppViewMode) => {
     setViewMode(next);
     diagravRef.current?.setMode(next === 'editor' ? 'editor' : 'readonly');
   };
 
-  const handleSelectSample = (sampleId: string) => {
-    const sample = SAMPLES.find((s) => s.id === sampleId);
-    if (!sample) return;
-    setActiveSampleId(sampleId);
-    setCustomTitle(null);
-    clickCascadeRef.current = 0;
-    diagravRef.current?.loadDocument(sample.document);
-    requestAnimationFrame(() => diagravRef.current?.fitToView(48));
+  const handleSelectDocument = (nextDocId: string) => {
+    const sampleId = parseSampleDocId(nextDocId);
+    if (sampleId) {
+      const sample = SAMPLES.find((s) => s.id === sampleId);
+      if (!sample) return;
+      loadIntoCanvas(sample.document, makeSampleDocId(sample.id), true);
+      return;
+    }
+    const saved = userDiagrams.find((d) => d.id === nextDocId);
+    if (!saved) return;
+    loadIntoCanvas(saved.document, saved.id, true);
+  };
+
+  const handleNewDiagram = () => {
+    const count = userDiagrams.length + 1;
+    const fresh = createEmptyDocument(count === 1 ? 'Untitled Diagram' : `Untitled Diagram ${count}`);
+    const entry = createNewSavedDiagramEntry(fresh);
+    setUserDiagrams((prev) => [entry, ...prev]);
+    loadIntoCanvas(fresh, entry.id, false);
+    toast.success(`Created "${fresh.meta.title}"`);
+  };
+
+  const handleUpdateTitle = (title: string) => {
+    if (viewMode !== 'editor') return;
+    diagravRef.current?.execute({ type: 'document.updateMeta', meta: { title } });
+  };
+
+  const handleConfirmDeleteUserDiagram = () => {
+    const curId = activeDocId;
+    if (parseSampleDocId(curId)) return;
+    snapshotWorkspaceBackup();
+    const remaining = userDiagrams.filter((d) => d.id !== curId);
+    setUserDiagrams(remaining);
+    setDeleteDialogOpen(false);
+    if (remaining.length > 0) {
+      loadIntoCanvas(remaining[0].document, remaining[0].id, true);
+    } else {
+      loadIntoCanvas(SAMPLES[0].document, makeSampleDocId(SAMPLES[0].id), true);
+    }
+    toast.success('Deleted saved diagram (backup retained)');
   };
 
   const handleToolChange = (next: EditorTool) => {
@@ -375,22 +558,26 @@ export function App() {
   const handleExportJson = () => {
     const current = diagravRef.current?.getDocument();
     if (!current) return;
-    downloadText('diagram.diagrav.json', JSON.stringify(current, null, 2), 'application/json');
-    toast.success('Saved diagram.diagrav.json');
+    const filename = `${safeSlug(current.meta.title)}.diagrav.json`;
+    downloadText(filename, JSON.stringify(current, null, 2), 'application/json');
+    toast.success(`Saved ${filename}`);
   };
 
   const handleExportSvg = () => {
+    const current = diagravRef.current?.getDocument();
     const svg = diagravRef.current?.exportSvg();
-    if (!svg) return;
-    downloadText('diagram.svg', svg, 'image/svg+xml');
-    toast.success('Exported diagram.svg');
+    if (!svg || !current) return;
+    const filename = `${safeSlug(current.meta.title)}.svg`;
+    downloadText(filename, svg, 'image/svg+xml');
+    toast.success(`Exported ${filename}`);
   };
 
   const handleExportGraphMl = () => {
     const current = diagravRef.current?.getDocument();
     if (!current) return;
-    downloadText('diagram.graphml', exportDocumentToGraphMl(current), 'application/xml');
-    toast.success('Exported diagram.graphml (yEd compatible)');
+    const filename = `${safeSlug(current.meta.title)}.graphml`;
+    downloadText(filename, exportDocumentToGraphMl(current), 'application/xml');
+    toast.success(`Exported ${filename} (yEd compatible)`);
   };
 
   const handleAutoLayout = (algorithm: AutoLayoutAlgorithm) => {
@@ -405,18 +592,37 @@ export function App() {
     if (viewMode !== 'editor') return;
     try {
       const text = await file.text();
-      const isGraphMl =
-        file.name.toLowerCase().endsWith('.graphml') ||
-        file.name.toLowerCase().endsWith('.xml') ||
-        text.trimStart().startsWith('<');
-      const parsed = isGraphMl
-        ? importGraphMlToDocument(text, file.name.replace(/\.(graphml|xml)$/i, ''))
-        : validateDocument(JSON.parse(text));
-      diagravRef.current?.loadDocument(parsed);
-      setActiveSampleId('custom');
-      setCustomTitle(parsed.meta.title || file.name);
-      requestAnimationFrame(() => diagravRef.current?.fitToView(48));
-      toast.success(`Loaded ${file.name}`);
+      const lower = file.name.toLowerCase();
+      const trimmed = text.trimStart();
+      let parsed: DiagramDocument;
+
+      if (lower.endsWith('.svg') || trimmed.startsWith('<svg')) {
+        parsed = importSvgToDocument(text);
+      } else if (lower.endsWith('.graphml') || (lower.endsWith('.xml') && trimmed.startsWith('<'))) {
+        parsed = importGraphMlToDocument(text, file.name.replace(/\.(graphml|xml)$/i, ''));
+      } else {
+        const report = migrateDocumentWithReport(JSON.parse(text));
+        parsed = report.document;
+        if (report.migratedFromVersion < parsed.schemaVersion) {
+          toast.info(`Migrated diagram from schema v${report.migratedFromVersion} to v${parsed.schemaVersion}`);
+        }
+      }
+
+      if (!parsed.meta.title || parsed.meta.title === 'Untitled Diagram') {
+        parsed = {
+          ...parsed,
+          meta: {
+            ...parsed.meta,
+            title: file.name.replace(/\.(diagrav\.json|json|graphml|xml|svg)$/i, '') || 'Imported Diagram',
+          },
+        };
+      }
+
+      snapshotWorkspaceBackup();
+      const entry = createNewSavedDiagramEntry(parsed);
+      setUserDiagrams((prev) => [entry, ...prev]);
+      loadIntoCanvas(parsed, entry.id, true);
+      toast.success(`Loaded "${parsed.meta.title}"`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Invalid diagram file';
       toast.error(`Failed to open file: ${msg}`);
@@ -433,6 +639,7 @@ export function App() {
       : null;
 
   const isEmbed = viewMode === 'embed';
+  const isUserDiagram = !parseSampleDocId(activeDocId);
 
   const dockPanels: DockPanelConfig[] = isEmbed
     ? []
@@ -448,6 +655,9 @@ export function App() {
               selectedEdge={selectedEdge}
               shapes={shapes}
               readOnly={viewMode === 'readonly'}
+              isUserDiagram={isUserDiagram}
+              onUpdateTitle={handleUpdateTitle}
+              onDeleteUserDiagram={() => setDeleteDialogOpen(true)}
               onUpdateNode={handleUpdateNode}
               onBatchUpdateNodes={handleBatchUpdateNodes}
               onUpdateEdge={handleUpdateEdge}
@@ -480,6 +690,7 @@ export function App() {
           render: () => (
             <OverviewPanel
               doc={doc}
+              viewport={viewport}
               canvasSize={canvasSize}
               onCenterOnWorld={(pt) => diagravRef.current?.centerOnPoint(pt)}
             />
@@ -516,7 +727,7 @@ export function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".json,.diagrav.json,.graphml,.xml"
+        accept=".json,.diagrav.json,.svg,.graphml,.xml"
         style={{ display: 'none' }}
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -531,9 +742,10 @@ export function App() {
         theme={theme}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         samples={SAMPLES}
-        activeSampleId={activeSampleId}
-        customTitle={customTitle}
-        onSelectSample={handleSelectSample}
+        userDiagrams={userDiagrams}
+        activeDocId={activeDocId}
+        onSelectDocument={handleSelectDocument}
+        onNewDiagram={handleNewDiagram}
         tool={tool}
         onToolChange={handleToolChange}
         canUndo={history.canUndo}
@@ -598,6 +810,10 @@ export function App() {
               <StatusBarItem>
                 Tool: <strong>{tool}</strong>
               </StatusBarItem>
+              <StatusBarSeparator />
+              <StatusBarItem tone={isUserDiagram ? 'success' : 'neutral'} dot={isUserDiagram}>
+                {isUserDiagram ? 'Saved locally' : 'Sample (edits auto-fork)'}
+              </StatusBarItem>
             </>
           }
           end={
@@ -637,7 +853,7 @@ export function App() {
                 onClick={() => diagravRef.current?.setZoom(1)}
                 title="Reset Zoom to 100% (Cmd+0)"
               >
-                <strong>{Math.round(doc.viewport.zoom * 100)}%</strong>
+                <strong>{Math.round(viewport.zoom * 100)}%</strong>
               </StatusBarItem>
               <StatusBarItem
                 as="button"
@@ -775,10 +991,21 @@ export function App() {
         )}
       </ContextMenu>
 
+      <AlertDialog
+        open={deleteDialogOpen}
+        onOpenChange={setDeleteDialogOpen}
+        tone="danger"
+        title="Delete saved diagram?"
+        description={`"${doc.meta.title}" will be removed from your saved diagrams. A rolling backup snapshot is kept automatically.`}
+        confirmLabel="Delete Diagram"
+        cancelLabel="Cancel"
+        onConfirm={handleConfirmDeleteUserDiagram}
+      />
+
       <JsonViewerModal
         open={jsonOpen}
         onOpenChange={setJsonOpen}
-        doc={doc}
+        doc={jsonOpen ? (diagravRef.current?.getDocument() ?? doc) : doc}
         onDownload={handleExportJson}
       />
       <Toaster position="bottom-end" />

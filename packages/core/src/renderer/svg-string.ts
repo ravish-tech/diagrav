@@ -1,7 +1,30 @@
 import { EdgeRouterRegistry } from '../registries/edges.js';
 import { computeEdgeLabelPosition, computeNodeLabelPosition } from '../registries/labels.js';
 import { ShapeRegistry } from '../registries/shapes.js';
+import { migrateDocument } from '../schema/migration.js';
 import type { ArrowType, DiagramDocument, DiagramNode, FillStyle } from '../schema/types.js';
+
+function unescapeXml(str: string): string {
+  return str
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+/**
+ * Extracts and migrates a canonical `DiagramDocument` embedded inside a Diagrav-exported `.svg` file.
+ * Every exported `.svg` acts as a lossless, self-contained backup of user data.
+ */
+export function importSvgToDocument(svgText: string): DiagramDocument {
+  const match = svgText.match(/<metadata\b[^>]*data-diagrav-version="[^"]*"[^>]*>([\s\S]*?)<\/metadata>/i);
+  if (!match) {
+    throw new Error('SVG file does not contain embedded Diagrav diagram metadata');
+  }
+  const jsonText = unescapeXml(match[1].trim());
+  return migrateDocument(JSON.parse(jsonText));
+}
 
 function escapeXml(str: string): string {
   return str

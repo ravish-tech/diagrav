@@ -24,6 +24,15 @@ body,
   -webkit-user-select: none;
 }
 
+/* Keep bare external/edge labels crisp and legible on dark canvas without mutating document colors */
+[data-theme="dark"] .diagrav-canvas-label--bare {
+  fill: var(--j-fg) !important;
+  paint-order: stroke;
+  stroke: var(--j-bg);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
 .diagrav-label-handle:hover {
   stroke: #2563eb;
   stroke-dasharray: 3 2;

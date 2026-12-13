@@ -56,6 +56,7 @@ export type DiagramCommand =
       labelId: string;
     }
   | { type: 'viewport.set'; viewport: Viewport; recordHistory?: boolean }
+  | { type: 'document.updateMeta'; meta: Partial<DiagramDocument['meta']> }
   | { type: 'document.load'; document: DiagramDocument }
   | { type: 'batch'; commands: DiagramCommand[]; label?: string };
 

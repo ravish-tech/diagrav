@@ -19,6 +19,9 @@ import {
   exportDocumentToGraphMl,
   exportDocumentToSvg,
   importGraphMlToDocument,
+  importSvgToDocument,
+  migrateDocument,
+  migrateDocumentWithReport,
   resolveEdgeLabelDrop,
   resolveNodeLabelDrop,
   serializeMetadataJson,
@@ -380,4 +383,88 @@ test('GraphML adapter round-trips nodes, edges, bends, and labels', () => {
   assert.equal(imported.nodes[0].type, 'diamond');
   assert.equal(imported.edges[0].bends.length, 1);
   assert.equal(imported.edges[0].labels[0]?.text, 'Yes');
+});
+
+test('migrateDocument upgrades unversioned v0 files, self-heals partial nodes, prunes dangling edges, and preserves user data', () => {
+  const legacyPayload = {
+    title: 'Legacy User Diagram',
+    customTopField: { team: 'platform', starred: true },
+    nodes: [
+      {
+        id: 'n1',
+        x: 40,
+        y: 60,
+        label: 'Gateway',
+        data: { owner: 'alice', slo: 99.9 },
+      },
+      {
+        id: 'n1', // duplicate ID -> auto-deduplicated instead of crashing
+        type: 'arch-database',
+        geometry: { x: 280, y: 60, width: 120, height: 80 },
+        labels: [{ text: 'Primary DB' }], // missing id/placement/style -> healed
+      },
+    ],
+    edges: [
+      {
+        source: 'n1',
+        target: 'n1_2',
+        label: 'SQL',
+        data: { tls: true },
+      },
+      {
+        id: 'dangling',
+        source: 'n1',
+        target: 'missing_node_id', // dangling edge -> pruned cleanly
+      },
+    ],
+  };
+
+  const report = migrateDocumentWithReport(legacyPayload);
+  assert.equal(report.migratedFromVersion, 0);
+  assert.equal(report.droppedEdges, 1);
+  assert.equal(report.document.schemaVersion, 1);
+  assert.equal(report.document.meta.title, 'Legacy User Diagram');
+  assert.equal(report.document.nodes.length, 2);
+  assert.equal(report.document.nodes[0].labels[0]?.text, 'Gateway');
+  assert.deepEqual(report.document.nodes[0].data, { owner: 'alice', slo: 99.9 });
+  assert.equal(report.document.nodes[1].id, 'n1_2');
+  assert.equal(report.document.edges.length, 1);
+  assert.deepEqual(report.document.edges[0].data, { tls: true });
+  assert.deepEqual(report.document.extensions?.customTopField, { team: 'platform', starred: true });
+
+  // Newer schema version is rejected explicitly to prevent silent data clobbering
+  assert.throws(
+    () => migrateDocument({ schemaVersion: 99, nodes: [], edges: [] }),
+    /Unsupported schemaVersion: 99/,
+  );
+});
+
+test('exportDocumentToSvg and importSvgToDocument round-trip full user diagram losslessly', () => {
+  const doc = createEmptyDocument('SVG Backup <Test> & "Quotes"');
+  doc.extensions = { customTheme: 'blueprint', revision: 7 };
+  doc.nodes.push(
+    createDefaultNode({
+      id: 'svc',
+      labelText: 'Auth & Billing\nLine 2',
+      data: { region: 'us-east-1' },
+    }),
+  );
+  const svg = exportDocumentToSvg(doc);
+  const restored = importSvgToDocument(svg);
+  assert.equal(restored.meta.title, 'SVG Backup <Test> & "Quotes"');
+  assert.equal(restored.nodes.length, 1);
+  assert.equal(restored.nodes[0].labels[0]?.text, 'Auth & Billing\nLine 2');
+  assert.deepEqual(restored.nodes[0].data, { region: 'us-east-1' });
+  assert.deepEqual(restored.extensions, { customTheme: 'blueprint', revision: 7 });
+});
+
+test('CommandEngine supports undoable document.updateMeta title changes', () => {
+  const engine = new CommandEngine(createEmptyDocument('Before'));
+  assert.equal(
+    engine.execute({ type: 'document.updateMeta', meta: { title: 'Production Architecture' } }).ok,
+    true,
+  );
+  assert.equal(engine.getDocument().meta.title, 'Production Architecture');
+  assert.equal(engine.undo(), true);
+  assert.equal(engine.getDocument().meta.title, 'Before');
 });

@@ -14,7 +14,9 @@ import {
   exportDocumentToGraphMl,
   exportDocumentToSvg,
   getDefaultFillForShape,
-  validateDocument,
+  importGraphMlToDocument,
+  importSvgToDocument,
+  migrateDocument,
   type ArrowType,
   type AutoLayoutAlgorithm,
   type DiagramCommand,
@@ -106,7 +108,13 @@ export class DiagravMcpSession {
   loadDiagram(filePath: string) {
     const resolved = path.resolve(filePath);
     const raw = fs.readFileSync(resolved, 'utf8');
-    const doc = validateDocument(JSON.parse(raw));
+    const trimmed = raw.trimStart();
+    const lower = resolved.toLowerCase();
+    const doc = lower.endsWith('.svg')
+      ? importSvgToDocument(raw)
+      : lower.endsWith('.graphml') || (lower.endsWith('.xml') && trimmed.startsWith('<'))
+        ? importGraphMlToDocument(raw, path.basename(resolved, path.extname(resolved)))
+        : migrateDocument(JSON.parse(raw));
     const res = this.runCommand({ type: 'document.load', document: doc });
     return { ...res, filePath: resolved, nodeCount: doc.nodes.length, edgeCount: doc.edges.length };
   }

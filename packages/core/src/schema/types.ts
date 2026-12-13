@@ -130,8 +130,10 @@ export interface DiagramMeta {
   updatedAt?: string;
 }
 
+export const CURRENT_SCHEMA_VERSION = 1 as const;
+
 export interface DiagramDocument {
-  schemaVersion: 1;
+  schemaVersion: typeof CURRENT_SCHEMA_VERSION;
   meta: DiagramMeta;
   viewport: Viewport;
   nodes: DiagramNode[];

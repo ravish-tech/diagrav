@@ -14,6 +14,7 @@ import type {
   FillStyle,
   Point,
 } from '../schema/types.js';
+import { exportDocumentToSvg } from './svg-string.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 let rendererInstanceSeq = 0;
@@ -172,12 +173,38 @@ export class SvgRenderer {
     const nodeMap = new Map<string, DiagramNode>();
     for (const n of doc.nodes) nodeMap.set(n.id, n);
 
-    // 3. Render edges
+    // 3. Render edges (collect label measurements to avoid interleaved layout reflows)
+    const pendingLabelBoxes: Array<{ textEl: SVGTextElement; bgRect: SVGRectElement; pad: number }> = [];
     for (const edge of doc.edges) {
       const src = nodeMap.get(edge.source.nodeId);
       const tgt = nodeMap.get(edge.target.nodeId);
       if (!src || !tgt) continue;
-      this.renderEdge(edge, src, tgt, doc, state);
+      this.renderEdge(edge, src, tgt, doc, state, pendingLabelBoxes);
+    }
+    if (pendingLabelBoxes.length > 0 && this.svg.isConnected) {
+      const measured: Array<{ bgRect: SVGRectElement; x: number; y: number; w: number; h: number }> = [];
+      for (const item of pendingLabelBoxes) {
+        try {
+          const bbox = item.textEl.getBBox();
+          if (bbox.width > 0 && bbox.height > 0) {
+            measured.push({
+              bgRect: item.bgRect,
+              x: bbox.x - item.pad - 2,
+              y: bbox.y - item.pad,
+              w: bbox.width + item.pad * 2 + 4,
+              h: bbox.height + item.pad * 2,
+            });
+          }
+        } catch {
+          // Fallback to estimated dimensions if SVG is hidden/unmeasured
+        }
+      }
+      for (const m of measured) {
+        m.bgRect.setAttribute('x', String(m.x));
+        m.bgRect.setAttribute('y', String(m.y));
+        m.bgRect.setAttribute('width', String(m.w));
+        m.bgRect.setAttribute('height', String(m.h));
+      }
     }
 
     // 4. Render nodes
@@ -540,6 +567,7 @@ export class SvgRenderer {
         localY,
         label.style.fontSize,
         {
+          class: label.placement.model !== 'internal' ? 'diagrav-canvas-label--bare' : undefined,
           'text-anchor': pos.textAnchor,
           'dominant-baseline': pos.dominantBaseline,
           fill: label.style.color,
@@ -565,6 +593,7 @@ export class SvgRenderer {
     target: DiagramNode,
     doc: DiagramDocument,
     state: RenderState,
+    pendingLabelBoxes: Array<{ textEl: SVGTextElement; bgRect: SVGRectElement; pad: number }>,
   ): void {
     const router = this.routers.get(edge.routing);
     const routed = router.route(source, target, edge, this.shapes);
@@ -653,6 +682,7 @@ export class SvgRenderer {
         pos.y,
         label.style.fontSize,
         {
+          class: !label.style.background ? 'diagrav-canvas-label--bare' : undefined,
           'text-anchor': pos.textAnchor,
           'dominant-baseline': pos.dominantBaseline,
           fill: label.style.color,
@@ -664,20 +694,8 @@ export class SvgRenderer {
       );
       g.appendChild(textEl);
 
-      // Refine pill background using real measured text bbox when attached to DOM
       if (bgRect && this.svg.isConnected) {
-        this.edgesLayer.appendChild(g);
-        try {
-          const bbox = textEl.getBBox();
-          if (bbox.width > 0 && bbox.height > 0) {
-            bgRect.setAttribute('x', String(bbox.x - pad - 2));
-            bgRect.setAttribute('y', String(bbox.y - pad));
-            bgRect.setAttribute('width', String(bbox.width + pad * 2 + 4));
-            bgRect.setAttribute('height', String(bbox.height + pad * 2));
-          }
-        } catch {
-          // Fallback to estimated dimensions if SVG is hidden/unmeasured
-        }
+        pendingLabelBoxes.push({ textEl, bgRect, pad });
       }
     }
 
@@ -700,9 +718,7 @@ export class SvgRenderer {
       });
     }
 
-    if (!g.parentNode) {
-      this.edgesLayer.appendChild(g);
-    }
+    this.edgesLayer.appendChild(g);
   }
 
   private renderOverlays(
@@ -975,107 +991,6 @@ export class SvgRenderer {
   }
 
   exportSvg(doc: DiagramDocument): string {
-    // Render into a clean detached SVG with zero selection/editor artifacts
-    const cleanRenderer = new SvgRenderer(null, this.shapes, this.routers, 'dg_exp_');
-    const cleanDoc: DiagramDocument = {
-      ...doc,
-      viewport: { x: 0, y: 0, zoom: 1 },
-    };
-    cleanRenderer.render(cleanDoc, {
-      mode: 'readonly',
-      selectedNodeIds: new Set(),
-      selectedEdgeIds: new Set(),
-      hoveredNodeId: null,
-      showGrid: false,
-      gridSize: 10,
-      draftEdge: null,
-      snapLines: [],
-      spacingGuides: [],
-      marqueeRect: null,
-      draggingLabel: null,
-      exportMode: true,
-    });
-
-    const exportSvg = cleanRenderer.svg;
-    exportSvg.setAttribute('xmlns', SVG_NS);
-    exportSvg.removeAttribute('style');
-    exportSvg.removeAttribute('tabindex');
-    exportSvg.removeAttribute('role');
-    exportSvg.querySelector('.diagrav-overlay')?.remove();
-    exportSvg.querySelector('.diagrav-grid-rect')?.remove();
-    exportSvg.querySelector('.diagrav-viewport')?.removeAttribute('transform');
-
-    // Compute accurate bounding box covering nodes, routed edges, bends, and labels
-    const nodeMap = new Map<string, DiagramNode>();
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-
-    const expand = (x: number, y: number) => {
-      if (x < minX) minX = x;
-      if (y < minY) minY = y;
-      if (x > maxX) maxX = x;
-      if (y > maxY) maxY = y;
-    };
-
-    for (const n of doc.nodes) {
-      nodeMap.set(n.id, n);
-      const margin = n.style.shadow ? 12 : 4;
-      expand(n.geometry.x - margin, n.geometry.y - margin);
-      expand(n.geometry.x + n.geometry.width + margin, n.geometry.y + n.geometry.height + margin);
-      for (const lbl of n.labels) {
-        if (!lbl.text) continue;
-        const pos = computeNodeLabelPosition(n, lbl);
-        const halfW = (lbl.text.length * lbl.style.fontSize * 0.62) / 2;
-        const halfH = lbl.style.fontSize * 0.8;
-        expand(pos.x - halfW, pos.y - halfH);
-        expand(pos.x + halfW, pos.y + halfH);
-      }
-    }
-
-    for (const e of doc.edges) {
-      const src = nodeMap.get(e.source.nodeId);
-      const tgt = nodeMap.get(e.target.nodeId);
-      if (src && tgt) {
-        const routed = this.routers.get(e.routing).route(src, tgt, e, this.shapes);
-        for (const p of routed.points) {
-          expand(p.x - 8, p.y - 8);
-          expand(p.x + 8, p.y + 8);
-        }
-        for (const lbl of e.labels) {
-          if (!lbl.text) continue;
-          const pos = computeEdgeLabelPosition(routed.points, lbl);
-          const halfW = (lbl.text.length * lbl.style.fontSize * 0.62) / 2 + 6;
-          const halfH = lbl.style.fontSize * 0.8 + 6;
-          expand(pos.x - halfW, pos.y - halfH);
-          expand(pos.x + halfW, pos.y + halfH);
-        }
-      }
-    }
-
-    const pad = 28;
-    if (!Number.isFinite(minX)) {
-      minX = 0;
-      minY = 0;
-      maxX = 400;
-      maxY = 300;
-    }
-    const vbX = Math.floor(minX - pad);
-    const vbY = Math.floor(minY - pad);
-    const vbW = Math.ceil(maxX - minX + pad * 2);
-    const vbH = Math.ceil(maxY - minY + pad * 2);
-
-    exportSvg.setAttribute('viewBox', `${vbX} ${vbY} ${vbW} ${vbH}`);
-    exportSvg.setAttribute('width', String(vbW));
-    exportSvg.setAttribute('height', String(vbH));
-
-    // Embed canonical JSON safely inside <metadata> text node (XMLSerializer escapes <, >, & safely)
-    const metadata = document.createElementNS(SVG_NS, 'metadata');
-    metadata.setAttribute('data-diagrav-version', '1');
-    metadata.textContent = serializeMetadataJson(doc);
-    exportSvg.insertBefore(metadata, exportSvg.firstChild);
-
-    return new XMLSerializer().serializeToString(exportSvg);
+    return exportDocumentToSvg(doc, this.shapes, this.routers);
   }
 }

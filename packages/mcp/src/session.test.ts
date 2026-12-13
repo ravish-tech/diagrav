@@ -39,12 +39,18 @@ test('DiagravMcpSession builds, aligns, exports SVG, and persists .diagrav.json 
   assert.ok(svgText.startsWith('<svg xmlns="http://www.w3.org/2000/svg"'));
   assert.ok(svgText.includes('Client') && svgText.includes('HTTPS'));
 
-  // Reload into a fresh session
+  // Reload into a fresh session from JSON and from exported SVG backup
   const session2 = new DiagravMcpSession();
   const loaded = session2.loadDiagram(jsonPath);
   assert.equal(loaded.ok, true);
   assert.equal(loaded.nodeCount, 3);
   assert.equal(loaded.edgeCount, 2);
+
+  const session3 = new DiagravMcpSession();
+  const loadedSvg = session3.loadDiagram(svgPath);
+  assert.equal(loadedSvg.ok, true);
+  assert.equal(loadedSvg.nodeCount, 3);
+  assert.equal(loadedSvg.edgeCount, 2);
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
@@ -74,6 +80,16 @@ test('DiagravBridgeServer syncs with Studio client and broadcasts MCP commands l
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(received.length, 1);
   assert.equal((received[0] as { type: string }).type, 'command');
+
+  // Verify untrusted external browser origins are rejected (CSWSH protection)
+  const evilClient = new WebSocket(`ws://127.0.0.1:${port}`, {
+    headers: { Origin: 'https://evil.example.com' },
+  });
+  const rejected = await new Promise<boolean>((resolve) => {
+    evilClient.once('open', () => resolve(false));
+    evilClient.once('error', () => resolve(true));
+  });
+  assert.equal(rejected, true);
 
   client.close();
   await bridge.close();

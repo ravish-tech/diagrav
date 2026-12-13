@@ -1,4 +1,5 @@
 export * from './schema/types.js';
+export * from './schema/migration.js';
 export * from './commands/types.js';
 export * from './commands/engine.js';
 export * from './registries/shapes.js';

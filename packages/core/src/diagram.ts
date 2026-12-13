@@ -76,12 +76,19 @@ export class Diagrav {
       const state = this.interaction.getRenderState();
       const prev = this.lastDocRef;
       this.lastDocRef = doc;
-      // Fast-path viewport-only pan updates (and zoom in readonly mode, which has no handles)
-      const viewportOnly = doc.nodes === prev.nodes && doc.edges === prev.edges;
-      if (viewportOnly && (doc.viewport.zoom === prev.viewport.zoom || state.mode === 'readonly')) {
+      // Fast-path viewport-only pan updates, plus zoom whenever no zoom-scaled editor handles are active
+      const viewportOnly =
+        doc.nodes === prev.nodes && doc.edges === prev.edges && doc.meta === prev.meta;
+      const hasZoomScaledHandles =
+        state.mode === 'editor' &&
+        (state.selectedNodeIds.size > 0 ||
+          state.selectedEdgeIds.size > 0 ||
+          state.hoveredNodeId !== null ||
+          state.draftEdge !== null);
+      if (viewportOnly && (doc.viewport.zoom === prev.viewport.zoom || !hasZoomScaledHandles)) {
         this.renderer.updateViewport(doc, state);
       } else {
-        this.renderer.render(doc, state);
+        this.renderer.render(this.interaction.getPreviewDocument(doc), state);
       }
     });
 

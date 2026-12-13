@@ -283,6 +283,18 @@ export class CommandEngine {
         return null;
       }
 
+      case 'document.updateMeta': {
+        draft.meta = {
+          ...draft.meta,
+          ...command.meta,
+          title:
+            typeof command.meta.title === 'string' && command.meta.title.trim()
+              ? command.meta.title.trim()
+              : draft.meta.title,
+        };
+        return null;
+      }
+
       case 'document.load': {
         const validated = validateDocument(command.document);
         draft.schemaVersion = validated.schemaVersion;

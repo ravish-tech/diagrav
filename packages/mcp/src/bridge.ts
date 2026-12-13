@@ -1,6 +1,23 @@
 import type { DiagramCommand, DiagramDocument } from '@diagrav/core';
-import { validateDocument } from '@diagrav/core';
+import { migrateDocument } from '@diagrav/core';
 import { WebSocket, WebSocketServer } from 'ws';
+
+function isAllowedBridgeOrigin(origin: string | undefined): boolean {
+  // Non-browser clients (Node tests, CLI tools) omit Origin
+  if (!origin) return true;
+  if (origin === 'null' || origin.startsWith('file://')) return true;
+  try {
+    const url = new URL(origin);
+    return (
+      url.hostname === 'localhost' ||
+      url.hostname === '127.0.0.1' ||
+      url.hostname === '[::1]' ||
+      url.hostname.endsWith('.github.io')
+    );
+  } catch {
+    return false;
+  }
+}
 
 export type BridgeOutgoingMessage =
   | { type: 'command'; command: DiagramCommand }
@@ -34,7 +51,17 @@ export class DiagravBridgeServer {
   async start(): Promise<boolean> {
     if (this.port <= 0) return false;
     return new Promise((resolve) => {
-      const wss = new WebSocketServer({ host: '127.0.0.1', port: this.port });
+      const wss = new WebSocketServer({
+        host: '127.0.0.1',
+        port: this.port,
+        verifyClient: (info, done) => {
+          if (isAllowedBridgeOrigin(info.origin)) {
+            done(true);
+          } else {
+            done(false, 403, 'Untrusted WebSocket origin');
+          }
+        },
+      });
 
       wss.once('listening', () => {
         this.wss = wss;
@@ -54,7 +81,7 @@ export class DiagravBridgeServer {
           try {
             const msg = JSON.parse(String(raw)) as BridgeIncomingMessage;
             if (msg.type === 'sync') {
-              const doc = validateDocument(msg.document);
+              const doc = migrateDocument(msg.document);
               this.callbacks.onStudioSync(doc);
             } else if (msg.type === 'ping') {
               ws.send(JSON.stringify({ type: 'pong' }));

@@ -3,11 +3,12 @@ import { useRef } from 'react';
 
 export interface OverviewPanelProps {
   doc: DiagramDocument;
+  viewport?: DiagramDocument['viewport'];
   canvasSize: { width: number; height: number };
   onCenterOnWorld: (worldPt: Point) => void;
 }
 
-export function OverviewPanel({ doc, canvasSize, onCenterOnWorld }: OverviewPanelProps) {
+export function OverviewPanel({ doc, viewport, canvasSize, onCenterOnWorld }: OverviewPanelProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const draggingRef = useRef(false);
 
@@ -24,7 +25,7 @@ export function OverviewPanel({ doc, canvasSize, onCenterOnWorld }: OverviewPane
     maxY = Math.max(maxY, n.geometry.y + n.geometry.height);
   }
 
-  const vp = doc.viewport;
+  const vp = viewport ?? doc.viewport;
   const vpWorldX = -vp.x / vp.zoom;
   const vpWorldY = -vp.y / vp.zoom;
   const vpWorldW = Math.max(100, canvasSize.width / vp.zoom);

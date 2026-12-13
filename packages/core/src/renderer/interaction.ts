@@ -14,11 +14,13 @@ import {
   createDefaultEdgeLabel,
   createDefaultNodeLabel,
   generateId,
+  type DiagramDocument,
   type DiagramEdge,
   type DiagramMode,
   type DiagramNode,
   type EdgeLabelPlacement,
   type EditorTool,
+  type NodeGeometry,
   type NodeLabelPlacement,
   type Point,
 } from '../schema/types.js';
@@ -48,6 +50,7 @@ type DragSession =
       kind: 'move-nodes';
       startWorld: Point;
       origins: Map<string, { x: number; y: number }>;
+      previewPositions: Map<string, { x: number; y: number }>;
       clickedNodeId?: string;
       collapseOnClick?: boolean;
       moved: boolean;
@@ -58,6 +61,7 @@ type DragSession =
       dir: string;
       startWorld: Point;
       orig: { x: number; y: number; width: number; height: number };
+      previewGeo: NodeGeometry;
       moved: boolean;
     }
   | {
@@ -79,6 +83,8 @@ type DragSession =
       bendIndex: number;
       origBends: Point[];
       origRouting: DiagramEdge['routing'];
+      previewBends: Point[];
+      previewRouting: DiagramEdge['routing'];
       isNewBend: boolean;
       moved: boolean;
     }
@@ -90,6 +96,7 @@ type DragSession =
       startClientX: number;
       startClientY: number;
       origPlacement: NodeLabelPlacement | EdgeLabelPlacement;
+      previewPlacement: NodeLabelPlacement | EdgeLabelPlacement;
       moved: boolean;
     };
 
@@ -427,8 +434,74 @@ export class InteractionController {
     e.preventDefault();
   };
 
+  /**
+   * Projects any active drag session onto a transient shallow view of `doc` without ever mutating
+   * `CommandEngine`'s committed state in-place. Returns `doc` in O(1) when idle.
+   */
+  getPreviewDocument(doc: DiagramDocument = this.engine.getDocument()): DiagramDocument {
+    const s = this.drag;
+    if (!s) return doc;
+
+    if (s.kind === 'move-nodes' && s.moved && s.previewPositions.size > 0) {
+      return {
+        ...doc,
+        nodes: doc.nodes.map((n) => {
+          const pos = s.previewPositions.get(n.id);
+          return pos ? { ...n, geometry: { ...n.geometry, x: pos.x, y: pos.y } } : n;
+        }),
+      };
+    }
+
+    if (s.kind === 'resize-node' && s.moved) {
+      return {
+        ...doc,
+        nodes: doc.nodes.map((n) => (n.id === s.nodeId ? { ...n, geometry: { ...s.previewGeo } } : n)),
+      };
+    }
+
+    if (s.kind === 'move-bend') {
+      return {
+        ...doc,
+        edges: doc.edges.map((e) =>
+          e.id === s.edgeId ? { ...e, bends: s.previewBends, routing: s.previewRouting } : e,
+        ),
+      };
+    }
+
+    if (s.kind === 'move-label' && s.moved) {
+      if (s.targetKind === 'node') {
+        const placement = s.previewPlacement as NodeLabelPlacement;
+        return {
+          ...doc,
+          nodes: doc.nodes.map((n) =>
+            n.id === s.targetId
+              ? {
+                  ...n,
+                  labels: n.labels.map((l) => (l.id === s.labelId ? { ...l, placement } : l)),
+                }
+              : n,
+          ),
+        };
+      }
+      const placement = s.previewPlacement as EdgeLabelPlacement;
+      return {
+        ...doc,
+        edges: doc.edges.map((e) =>
+          e.id === s.targetId
+            ? {
+                ...e,
+                labels: e.labels.map((l) => (l.id === s.labelId ? { ...l, placement } : l)),
+              }
+            : e,
+        ),
+      };
+    }
+
+    return doc;
+  }
+
   private redraw(): void {
-    this.renderer.render(this.engine.getDocument(), this.getRenderState());
+    this.renderer.render(this.getPreviewDocument(), this.getRenderState());
   }
 
   private emitSelection(): void {
@@ -497,46 +570,7 @@ export class InteractionController {
     this.marqueeRect = null;
     this.draggingLabel = null;
     this.draftEdge = null;
-
-    if (session.kind === 'move-label') {
-      if (session.targetKind === 'node') {
-        const n = this.engine.getNode(session.targetId);
-        const lbl = n?.labels.find((l) => l.id === session.labelId);
-        if (lbl) lbl.placement = structuredClone(session.origPlacement) as NodeLabelPlacement;
-      } else {
-        const e = this.engine.getEdge(session.targetId);
-        const lbl = e?.labels.find((l) => l.id === session.labelId);
-        if (lbl) lbl.placement = structuredClone(session.origPlacement) as EdgeLabelPlacement;
-      }
-      this.redraw();
-      return;
-    }
-
-    if (session.kind === 'move-nodes') {
-      for (const [id, orig] of session.origins.entries()) {
-        const n = this.engine.getNode(id);
-        if (n) {
-          n.geometry.x = orig.x;
-          n.geometry.y = orig.y;
-        }
-      }
-      this.redraw();
-    } else if (session.kind === 'resize-node') {
-      const n = this.engine.getNode(session.nodeId);
-      if (n) {
-        n.geometry = { ...n.geometry, ...session.orig };
-      }
-      this.redraw();
-    } else if (session.kind === 'move-bend') {
-      const edge = this.engine.getEdge(session.edgeId);
-      if (edge) {
-        edge.bends = session.origBends;
-        edge.routing = session.origRouting;
-      }
-      this.redraw();
-    } else if (session.kind === 'create-edge') {
-      this.redraw();
-    }
+    this.redraw();
   }
 
   private onPointerCancel = (): void => {
@@ -593,6 +627,7 @@ export class InteractionController {
             width: node.geometry.width,
             height: node.geometry.height,
           },
+          previewGeo: { ...node.geometry },
           moved: false,
         };
       }
@@ -616,12 +651,15 @@ export class InteractionController {
     if (this.mode === 'editor' && bendEdgeId && bendIdxAttr !== null && bendIdxAttr !== undefined) {
       const edge = this.engine.getEdge(bendEdgeId);
       if (edge) {
+        const origBends = structuredClone(edge.bends);
         this.drag = {
           kind: 'move-bend',
           edgeId: edge.id,
           bendIndex: Number(bendIdxAttr),
-          origBends: structuredClone(edge.bends),
+          origBends,
           origRouting: edge.routing,
+          previewBends: structuredClone(origBends),
+          previewRouting: edge.routing,
           isNewBend: false,
           moved: false,
         };
@@ -645,6 +683,7 @@ export class InteractionController {
             this.emitSelection();
             this.redraw();
           }
+          const origPlacement = structuredClone(lbl.placement);
           this.drag = {
             kind: 'move-label',
             targetKind: 'node',
@@ -652,7 +691,8 @@ export class InteractionController {
             labelId,
             startClientX: e.clientX,
             startClientY: e.clientY,
-            origPlacement: structuredClone(lbl.placement),
+            origPlacement,
+            previewPlacement: structuredClone(origPlacement),
             moved: false,
           };
           return;
@@ -667,6 +707,7 @@ export class InteractionController {
             this.emitSelection();
             this.redraw();
           }
+          const origPlacement = structuredClone(lbl.placement);
           this.drag = {
             kind: 'move-label',
             targetKind: 'edge',
@@ -674,7 +715,8 @@ export class InteractionController {
             labelId,
             startClientX: e.clientX,
             startClientY: e.clientY,
-            origPlacement: structuredClone(lbl.placement),
+            origPlacement,
+            previewPlacement: structuredClone(origPlacement),
             moved: false,
           };
           return;
@@ -722,6 +764,7 @@ export class InteractionController {
           const node = this.engine.getNode(nodeId);
           const lbl = node?.labels[0];
           if (node && lbl) {
+            const origPlacement = structuredClone(lbl.placement);
             this.drag = {
               kind: 'move-label',
               targetKind: 'node',
@@ -729,7 +772,8 @@ export class InteractionController {
               labelId: lbl.id,
               startClientX: e.clientX,
               startClientY: e.clientY,
-              origPlacement: structuredClone(lbl.placement),
+              origPlacement,
+              previewPlacement: structuredClone(origPlacement),
               moved: false,
             };
             this.redraw();
@@ -767,6 +811,7 @@ export class InteractionController {
           kind: 'move-nodes',
           startWorld: world,
           origins,
+          previewPositions: new Map(origins),
           clickedNodeId: nodeId,
           collapseOnClick: wasAlreadyInMulti,
           moved: false,
@@ -940,15 +985,14 @@ export class InteractionController {
           }
         }
 
-        // Update positions live directly for 60fps preview; commit atomically on pointerup.
+        // Store preview positions without mutating CommandEngine's committed document.
+        const nextPreview = new Map<string, { x: number; y: number }>();
         for (const [id, orig] of this.drag.origins.entries()) {
-          const node = this.engine.getNode(id);
-          if (!node) continue;
           const nextX = usedSmartSnapX ? orig.x + dx + snapOffsetX : this.snap(orig.x + dx, bypassSnap);
           const nextY = usedSmartSnapY ? orig.y + dy + snapOffsetY : this.snap(orig.y + dy, bypassSnap);
-          node.geometry.x = nextX;
-          node.geometry.y = nextY;
+          nextPreview.set(id, { x: nextX, y: nextY });
         }
+        this.drag.previewPositions = nextPreview;
         this.redraw();
         break;
       }
@@ -985,10 +1029,7 @@ export class InteractionController {
         if (x !== o.x || y !== o.y || width !== o.width || height !== o.height) {
           this.drag.moved = true;
         }
-        node.geometry.x = x;
-        node.geometry.y = y;
-        node.geometry.width = width;
-        node.geometry.height = height;
+        this.drag.previewGeo = { ...node.geometry, x, y, width, height };
         this.redraw();
         break;
       }
@@ -1014,16 +1055,15 @@ export class InteractionController {
         };
         const nextBends = [...this.drag.origBends];
         nextBends.splice(this.drag.insertIndex, 0, pt);
-        edge.bends = nextBends;
-        if (edge.routing === 'straight') {
-          edge.routing = 'polyline';
-        }
+        const previewRouting = edge.routing === 'straight' ? 'polyline' : edge.routing;
         this.drag = {
           kind: 'move-bend',
           edgeId: edge.id,
           bendIndex: this.drag.insertIndex,
           origBends: this.drag.origBends,
           origRouting: this.drag.origRouting,
+          previewBends: nextBends,
+          previewRouting,
           isNewBend: true,
           moved: true,
         };
@@ -1032,16 +1072,17 @@ export class InteractionController {
       }
 
       case 'move-bend': {
-        const edge = this.engine.getEdge(this.drag.edgeId);
-        if (!edge || !edge.bends[this.drag.bendIndex]) return;
+        if (!this.drag.previewBends[this.drag.bendIndex]) return;
         const nextPt = {
           x: this.snap(world.x, bypassSnap),
           y: this.snap(world.y, bypassSnap),
         };
-        const cur = edge.bends[this.drag.bendIndex];
+        const cur = this.drag.previewBends[this.drag.bendIndex];
         if (cur.x !== nextPt.x || cur.y !== nextPt.y) {
           this.drag.moved = true;
-          edge.bends[this.drag.bendIndex] = nextPt;
+          const updated = [...this.drag.previewBends];
+          updated[this.drag.bendIndex] = nextPt;
+          this.drag.previewBends = updated;
           this.redraw();
         }
         break;
@@ -1059,8 +1100,9 @@ export class InteractionController {
           const lbl = node?.labels.find((l) => l.id === labelId);
           if (node && lbl) {
             const snapThresh = bypassSnap ? 0 : 10 / Math.max(0.25, doc.viewport.zoom);
-            lbl.placement = resolveNodeLabelDrop(node, lbl, world, snapThresh);
-            const pos = computeNodeLabelPosition(node, lbl);
+            const nextPlacement = resolveNodeLabelDrop(node, lbl, world, snapThresh);
+            this.drag.previewPlacement = nextPlacement;
+            const pos = computeNodeLabelPosition(node, { ...lbl, placement: nextPlacement });
             this.draggingLabel = {
               kind: 'node',
               targetId: node.id,
@@ -1078,9 +1120,13 @@ export class InteractionController {
             const tgt = this.engine.getNode(edge.target.nodeId);
             if (src && tgt) {
               const routed = this.routers.get(edge.routing).route(src, tgt, edge, this.shapes);
-              lbl.placement = resolveEdgeLabelDrop(routed.points, world);
-              const pos = computeEdgeLabelPosition(routed.points, lbl);
-              const anchor = pointAlongPolyline(routed.points, lbl.placement.model === 'ratio' ? (lbl.placement.ratio ?? 0.5) : 0.5).point;
+              const nextPlacement = resolveEdgeLabelDrop(routed.points, world);
+              this.drag.previewPlacement = nextPlacement;
+              const pos = computeEdgeLabelPosition(routed.points, { ...lbl, placement: nextPlacement });
+              const anchor = pointAlongPolyline(
+                routed.points,
+                nextPlacement.model === 'ratio' ? (nextPlacement.ratio ?? 0.5) : 0.5,
+              ).point;
               this.draggingLabel = {
                 kind: 'edge',
                 targetId: edge.id,
@@ -1152,28 +1198,19 @@ export class InteractionController {
 
       case 'move-nodes': {
         if (!session.moved) {
-          // Clicking an already-selected member of a multi-selection without dragging narrows to that single node
           if (session.collapseOnClick && session.clickedNodeId) {
             this.selectNodes([session.clickedNodeId]);
           }
           break;
         }
-        const finals = new Map<string, Point>();
-        let anyChanged = false;
+        const commands: DiagramCommand[] = [];
         for (const [id, orig] of session.origins.entries()) {
-          const n = this.engine.getNode(id);
-          if (n) {
-            if (n.geometry.x !== orig.x || n.geometry.y !== orig.y) anyChanged = true;
-            finals.set(id, { x: n.geometry.x, y: n.geometry.y });
-            n.geometry.x = orig.x;
-            n.geometry.y = orig.y;
-          }
-        }
-        if (anyChanged) {
-          const commands: DiagramCommand[] = [];
-          for (const [id, pt] of finals.entries()) {
+          const pt = session.previewPositions.get(id);
+          if (pt && (pt.x !== orig.x || pt.y !== orig.y)) {
             commands.push({ type: 'node.update', id, patch: { geometry: { x: pt.x, y: pt.y } } });
           }
+        }
+        if (commands.length > 0) {
           this.engine.execute({ type: 'batch', commands, label: 'Move nodes' });
         } else {
           this.redraw();
@@ -1183,22 +1220,20 @@ export class InteractionController {
 
       case 'resize-node': {
         if (!session.moved) break;
-        const n = this.engine.getNode(session.nodeId);
-        if (n) {
-          const finalGeo = { ...n.geometry };
-          n.geometry = { ...n.geometry, ...session.orig };
-          if (
-            finalGeo.x !== session.orig.x ||
-            finalGeo.y !== session.orig.y ||
-            finalGeo.width !== session.orig.width ||
-            finalGeo.height !== session.orig.height
-          ) {
-            this.engine.execute({
-              type: 'node.update',
-              id: session.nodeId,
-              patch: { geometry: finalGeo },
-            });
-          }
+        const finalGeo = session.previewGeo;
+        if (
+          finalGeo.x !== session.orig.x ||
+          finalGeo.y !== session.orig.y ||
+          finalGeo.width !== session.orig.width ||
+          finalGeo.height !== session.orig.height
+        ) {
+          this.engine.execute({
+            type: 'node.update',
+            id: session.nodeId,
+            patch: { geometry: finalGeo },
+          });
+        } else {
+          this.redraw();
         }
         break;
       }
@@ -1223,22 +1258,19 @@ export class InteractionController {
 
       case 'move-bend': {
         if (!session.moved && !session.isNewBend) break;
-        const edge = this.engine.getEdge(session.edgeId);
-        if (edge) {
-          const finalBends = structuredClone(edge.bends);
-          const finalRouting = edge.routing;
-          edge.bends = session.origBends;
-          edge.routing = session.origRouting;
-          if (!pointsEqual(finalBends, session.origBends) || finalRouting !== session.origRouting) {
-            this.engine.execute({
-              type: 'edge.update',
-              id: session.edgeId,
-              patch: {
-                routing: finalRouting,
-                bends: finalBends,
-              },
-            });
-          }
+        const finalBends = structuredClone(session.previewBends);
+        const finalRouting = session.previewRouting;
+        if (!pointsEqual(finalBends, session.origBends) || finalRouting !== session.origRouting) {
+          this.engine.execute({
+            type: 'edge.update',
+            id: session.edgeId,
+            patch: {
+              routing: finalRouting,
+              bends: finalBends,
+            },
+          });
+        } else {
+          this.redraw();
         }
         break;
       }
@@ -1249,26 +1281,28 @@ export class InteractionController {
           const node = this.engine.getNode(session.targetId);
           const lbl = node?.labels.find((l) => l.id === session.labelId);
           if (node && lbl) {
-            const finalLabel = structuredClone(lbl);
-            lbl.placement = structuredClone(session.origPlacement) as NodeLabelPlacement;
             this.engine.execute({
               type: 'label.upsert',
               targetKind: 'node',
               targetId: node.id,
-              label: finalLabel,
+              label: {
+                ...structuredClone(lbl),
+                placement: structuredClone(session.previewPlacement) as NodeLabelPlacement,
+              },
             });
           }
         } else {
           const edge = this.engine.getEdge(session.targetId);
           const lbl = edge?.labels.find((l) => l.id === session.labelId);
           if (edge && lbl) {
-            const finalLabel = structuredClone(lbl);
-            lbl.placement = structuredClone(session.origPlacement) as EdgeLabelPlacement;
             this.engine.execute({
               type: 'label.upsert',
               targetKind: 'edge',
               targetId: edge.id,
-              label: finalLabel,
+              label: {
+                ...structuredClone(lbl),
+                placement: structuredClone(session.previewPlacement) as EdgeLabelPlacement,
+              },
             });
           }
         }
@@ -1361,14 +1395,24 @@ export class InteractionController {
 
   private onKeyDown = (e: KeyboardEvent): void => {
     if (this.mode !== 'editor' || !this.isSvgVisible()) return;
+    if (
+      typeof document !== 'undefined' &&
+      document.querySelector('dialog[open], [popover]:popover-open')
+    ) {
+      return;
+    }
     const active = document.activeElement;
     if (
       active &&
       (active.tagName === 'INPUT' ||
         active.tagName === 'TEXTAREA' ||
         active.tagName === 'SELECT' ||
-        (active as HTMLElement).isContentEditable)
+        (active as HTMLElement).isContentEditable ||
+        Boolean(active.closest?.('dialog, [popover], [role="menu"]')))
     ) {
+      return;
+    }
+    if (active?.tagName === 'BUTTON' && (e.key === ' ' || e.key === 'Enter')) {
       return;
     }
     // If another Diagrav canvas is explicitly focused, don't hijack its shortcuts

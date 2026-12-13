@@ -54,6 +54,23 @@ export default defineConfig({
       '@diagrav/core': path.resolve(__dirname, '../core/src/index.ts'),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/react-dom') || id.includes('node_modules/react/')) {
+            return 'react-vendor';
+          }
+          if (id.includes('jenni-core') || id.includes('jenni-react')) {
+            return 'jenni-ui';
+          }
+          if (id.includes('/packages/core/')) {
+            return 'diagrav-core';
+          }
+        },
+      },
+    },
+  },
   server: {
     port: 5174,
   },

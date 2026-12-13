@@ -14,6 +14,7 @@ import {
   TopBar,
 } from 'jenni-react';
 import type { SampleEntry } from '../samples';
+import { makeSampleDocId, type SavedUserDiagram } from '../storage/workspace';
 import type { PanelState } from './DockWorkspace';
 
 export type AppViewMode = 'editor' | 'readonly' | 'embed';
@@ -25,9 +26,10 @@ export interface ToolbarProps {
   theme: AppTheme;
   onToggleTheme: () => void;
   samples: SampleEntry[];
-  activeSampleId: string;
-  customTitle?: string | null;
-  onSelectSample: (sampleId: string) => void;
+  userDiagrams: SavedUserDiagram[];
+  activeDocId: string;
+  onSelectDocument: (docId: string) => void;
+  onNewDiagram: () => void;
   tool: EditorTool;
   onToolChange: (tool: EditorTool) => void;
   canUndo: boolean;
@@ -54,9 +56,10 @@ export function Toolbar({
   theme,
   onToggleTheme,
   samples,
-  activeSampleId,
-  customTitle,
-  onSelectSample,
+  userDiagrams,
+  activeDocId,
+  onSelectDocument,
+  onNewDiagram,
   tool,
   onToolChange,
   canUndo,
@@ -76,13 +79,6 @@ export function Toolbar({
   onTogglePanel,
   onResetLayout,
 }: ToolbarProps) {
-  const sampleOptions = [
-    ...samples.map((s) => ({ value: s.id, label: s.name })),
-    ...(activeSampleId === 'custom'
-      ? [{ value: 'custom', label: customTitle || 'Imported JSON' }]
-      : []),
-  ];
-
   const notesOpen = Boolean(panelStates.notes?.open);
 
   return (
@@ -94,17 +90,47 @@ export function Toolbar({
             Diagrav
           </strong>
           <Badge variant="soft" tone="accent" size="sm">
-            v0.2
+            v0.3
           </Badge>
           {viewMode !== 'embed' && (
-            <Select
-              size="sm"
-              aria-label="Sample diagram"
-              value={activeSampleId}
-              onValueChange={onSelectSample}
-              options={sampleOptions}
-              style={{ width: 158 }}
-            />
+            <>
+              <Select
+                size="sm"
+                aria-label="Active diagram"
+                value={activeDocId}
+                onValueChange={onSelectDocument}
+                style={{ width: 176 }}
+              >
+                {userDiagrams.length > 0 && (
+                  <optgroup label="My Saved Diagrams">
+                    {userDiagrams.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.document.meta.title}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                <optgroup label="Built-in Samples">
+                  {samples.map((s) => (
+                    <option key={s.id} value={makeSampleDocId(s.id)}>
+                      {s.name}
+                    </option>
+                  ))}
+                </optgroup>
+              </Select>
+              {viewMode === 'editor' && (
+                <Tooltip content="New blank diagram (auto-saved locally)">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon="plus"
+                    iconOnly
+                    aria-label="New diagram"
+                    onClick={onNewDiagram}
+                  />
+                </Tooltip>
+              )}
+            </>
           )}
         </Inline>
       }
@@ -262,9 +288,11 @@ export function Toolbar({
           {viewMode !== 'embed' ? (
             <>
               {viewMode === 'editor' && (
-                <Button size="sm" variant="outline" icon="folder-open" onClick={onImportJson}>
-                  Open
-                </Button>
+                <Tooltip content="Open .diagrav.json, .svg backup, or .graphml">
+                  <Button size="sm" variant="outline" icon="folder-open" onClick={onImportJson}>
+                    Open
+                  </Button>
+                </Tooltip>
               )}
               <Tooltip content="Inspect syntax-highlighted .diagrav.json">
                 <Button size="sm" variant="outline" icon="code" onClick={onViewJson}>
@@ -280,7 +308,7 @@ export function Toolbar({
                 }
               >
                 <DropdownItem icon="image" onClick={onExportSvg}>
-                  Export SVG (.svg)
+                  Export SVG (.svg, restorable)
                 </DropdownItem>
                 <DropdownItem icon="file-code" onClick={onExportGraphMl}>
                   Export GraphML (.graphml)

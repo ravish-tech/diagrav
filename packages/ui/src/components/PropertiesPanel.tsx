@@ -19,10 +19,13 @@ import {
   type ShapeDefinition,
 } from '@diagrav/core';
 import {
+  Badge,
   Button,
   Collapsible,
   ColorPicker,
   Field,
+  Inline,
+  Input,
   Kbd,
   NumberInput,
   Select,
@@ -41,6 +44,9 @@ export interface PropertiesPanelProps {
   selectedEdge: DiagramEdge | null;
   shapes: ShapeDefinition[];
   readOnly: boolean;
+  isUserDiagram?: boolean;
+  onUpdateTitle?: (title: string) => void;
+  onDeleteUserDiagram?: () => void;
   onUpdateNode: (id: string, patch: NodePatch, mergeKey?: string) => void;
   onBatchUpdateNodes: (ids: string[], patch: NodePatch, mergeKey?: string) => void;
   onUpdateEdge: (id: string, patch: EdgePatch, mergeKey?: string) => void;
@@ -192,6 +198,9 @@ export function PropertiesPanel({
   selectedEdge,
   shapes,
   readOnly,
+  isUserDiagram,
+  onUpdateTitle,
+  onDeleteUserDiagram,
   onUpdateNode,
   onBatchUpdateNodes,
   onUpdateEdge,
@@ -368,11 +377,48 @@ export function PropertiesPanel({
     return (
       <div className="diagrav-panel">
         <Stack gap="item">
-          <div style={{ fontSize: 13, color: 'var(--j-fg-muted, #64748b)' }}>
-            <strong style={{ color: 'var(--j-fg, #0f172a)' }}>{doc.meta.title}</strong>
-            <br />
-            {doc.nodes.length} nodes · {doc.edges.length} edges
-          </div>
+          <Stack gap="inline">
+            <Inline justify="between" align="center">
+              <span className="diagrav-section-title">Diagram</span>
+              <Badge variant="soft" tone={isUserDiagram ? 'success' : 'neutral'} size="sm">
+                {isUserDiagram ? 'Auto-saved' : 'Sample'}
+              </Badge>
+            </Inline>
+            {!readOnly && onUpdateTitle ? (
+              <Field label="Title">
+                <Input
+                  key={`${doc.meta.createdAt ?? ''}:${doc.meta.title}`}
+                  size="sm"
+                  defaultValue={doc.meta.title}
+                  onBlur={(e) => {
+                    const next = e.currentTarget.value.trim();
+                    if (next && next !== doc.meta.title) onUpdateTitle(next);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                />
+              </Field>
+            ) : (
+              <strong style={{ fontSize: 13, color: 'var(--j-fg)' }}>{doc.meta.title}</strong>
+            )}
+            <div style={{ fontSize: 12, color: 'var(--j-fg-muted)' }}>
+              {doc.nodes.length} nodes · {doc.edges.length} edges
+            </div>
+            {!readOnly && isUserDiagram && onDeleteUserDiagram && (
+              <Button
+                size="sm"
+                variant="ghost"
+                tone="danger"
+                icon="trash"
+                onClick={onDeleteUserDiagram}
+              >
+                Delete Saved Diagram
+              </Button>
+            )}
+          </Stack>
           <Separator />
           <div className="diagrav-section-title">Quick Guide</div>
           <div className="diagrav-shortcuts-list">
